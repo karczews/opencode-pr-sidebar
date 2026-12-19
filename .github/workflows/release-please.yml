@@ -31,22 +31,15 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
       # Auto-merge only waits on branch protection's required status checks.
-      # Patch/minor releases merge once checks pass; major releases stay open
-      # for manual review, matching the Dependabot policy.
       - name: Enable auto-merge on release PRs
         if: steps.release.outputs.prs_created == 'true'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
           PRS: ${{ steps.release.outputs.prs }}
         run: |
-          while IFS=$'\t' read -r pr title; do
-            version="${title##* }"
-            if [[ "$version" =~ ^[1-9][0-9]*\.0\.0$ ]]; then
-              echo "PR #$pr: major release $version stays open for manual review"
-              continue
-            fi
+          while IFS= read -r pr; do
             gh pr merge --auto --squash --repo "$GITHUB_REPOSITORY" "$pr"
-          done < <(jq -r '.[] | "\(.number)\t\(.title)"' <<<"$PRS")
+          done < <(jq -r '.[].number' <<<"$PRS")
 
   publish-npm:
     name: publish to npm
