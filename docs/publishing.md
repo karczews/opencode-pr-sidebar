@@ -34,6 +34,21 @@ For extra hardening, set **Settings → Publishing access → Require two-factor
 authentication and disallow tokens** after trusted publishing works; OIDC
 publishes keep working.
 
+## Release automation app (`ship-it-squirrel`)
+
+The `release-please` workflow mints a short-lived token for the
+`ship-it-squirrel` GitHub App to create and auto-merge release PRs. Install the
+App on this repository with **Contents**, **Issues**, and **Pull requests**
+read/write permissions, then configure:
+
+- Repository variable `SHIP_IT_SQUIRREL_CLIENT_ID`: the App's Client ID.
+- Repository secret `SHIP_IT_SQUIRREL_PRIVATE_KEY`: the contents of a private
+  key generated on the App's General page, including the BEGIN/END lines.
+
+The old `RELEASE_PLEASE_TOKEN` secret is no longer used and can be removed.
+Without the App credentials the workflow falls back to `GITHUB_TOKEN` for
+release-PR creation and skips auto-merge with a warning, so releases stay manual.
+
 ## How a release is published
 
 1. Merged `feat:` / `fix:` commits (Conventional Commits) make release-please
