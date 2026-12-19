@@ -39,21 +39,30 @@ jobs:
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PRS: ${{ steps.release.outputs.prs }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::warning::Skipping auto-merge: RELEASE_PLEASE_TOKEN must be set so release PR checks run automatically."
             exit 0
           fi
-          while IFS=$'\t' read -r pr title; do
-            version="${title##* }"
+          release_prs() {
+            if [ -n "$PRS" ] && [ "$PRS" != "null" ]; then
+              jq -r '.[] | "\(.number)\t\(.headBranchName)"' <<<"$PRS"
+            else
+              gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
+                --json number,headRefName,isCrossRepository \
+                --jq '.[] | select((.headRefName | startswith("release-please--")) and (.isCrossRepository == false)) | "\(.number)\t\(.headRefName)"'
+            fi
+          }
+          while IFS=$'\t' read -r pr branch; do
+            version="$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$branch" \
+              -H "Accept: application/vnd.github.raw" --jq '.version')"
             if [[ "$version" =~ ^[1-9][0-9]*\.0\.0$ ]]; then
               echo "::notice::PR #$pr: major release $version stays open for manual review"
               continue
             fi
             gh pr merge --auto --squash --repo "$GITHUB_REPOSITORY" "$pr"
-          done < <(gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
-            --json number,title,headRefName,isCrossRepository \
-            --jq '.[] | select((.headRefName | startswith("release-please--")) and (.isCrossRepository == false) and (.title | contains(": release "))) | "\(.number)\t\(.title)"')
+          done < <(release_prs)
 
   publish-npm:
     name: publish to npm
