@@ -31,12 +31,19 @@ jobs:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
       # Auto-merge only waits on branch protection's required status checks.
+      # GITHUB_TOKEN-created PRs get approval-gated pull_request runs that
+      # never report checks on their own, so only enable auto-merge when a
+      # workflow-triggering PAT is configured.
       - name: Enable auto-merge on release PRs
         if: steps.release.outputs.prs_created == 'true'
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           PRS: ${{ steps.release.outputs.prs }}
         run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::Skipping auto-merge: RELEASE_PLEASE_TOKEN must be set so release PR checks run automatically."
+            exit 0
+          fi
           while IFS= read -r pr; do
             gh pr merge --auto --squash --repo "$GITHUB_REPOSITORY" "$pr"
           done < <(jq -r '.[].number' <<<"$PRS")
