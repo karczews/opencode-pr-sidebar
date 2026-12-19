@@ -50,7 +50,7 @@ export type PullRequest = {
 
 export type FetchErrorKind = "absent" | "cli-missing" | "auth" | "rate-limit" | "refresh-failed";
 
-export const PR_VIEW_FIELDS = [
+export const PR_LIST_FIELDS = [
 	"url",
 	"number",
 	"title",
@@ -66,6 +66,8 @@ export const PR_VIEW_FIELDS = [
 	"reviewDecision",
 	"statusCheckRollup",
 	"updatedAt",
+	"isCrossRepository",
+	"headRepository",
 ].join(",");
 
 // --- subprocess execution ---
@@ -145,12 +147,111 @@ export async function detectRepo(
 	}
 }
 
-export async function fetchPRView(
+export function parseGitHubRemoteRepo(url: string): string | null {
+	const value = url.trim();
+	if (!value) {
+		return null;
+	}
+	let path = "";
+	if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) {
+		try {
+			path = new URL(value).pathname;
+		} catch {
+			return null;
+		}
+	} else {
+		const match = /^(?:[^@/]+@)?[^:/]+:(.+)$/.exec(value);
+		if (!match?.[1]) {
+			return null;
+		}
+		path = match[1];
+	}
+	const normalized = path.replace(/^\/+/, "").replace(/\/+$/, "");
+	const parts = normalized.split("/");
+	if (parts.length !== 2) {
+		return null;
+	}
+	const owner = parts[0];
+	if (!owner) {
+		return null;
+	}
+	const repo = parts[1]?.replace(/\.git$/, "");
+	if (!repo) {
+		return null;
+	}
+	return `${owner}/${repo}`;
+}
+
+function sameRepoName(left: string, right: string): boolean {
+	return left.toLowerCase() === right.toLowerCase();
+}
+
+function parseConfigEntry(line: string): { key: string; value: string } | null {
+	const space = line.indexOf(" ");
+	if (space < 1) {
+		return null;
+	}
+	return { key: line.slice(0, space), value: line.slice(space + 1).trim() };
+}
+
+function parseTrackedRepositoryConfig(output: string, branch: string): string | null {
+	const remotes = new Map<string, string>();
+	let branchRemote = "";
+	for (const line of output.split("\n")) {
+		const entry = parseConfigEntry(line);
+		if (!entry) {
+			continue;
+		}
+		if (entry.key === `branch.${branch}.remote`) {
+			branchRemote = entry.value;
+		}
+		const remote = /^remote\.(.+)\.url$/.exec(entry.key);
+		if (remote?.[1] && !remotes.has(remote[1])) {
+			remotes.set(remote[1], entry.value);
+		}
+	}
+	if (!branchRemote) {
+		return null;
+	}
+	if (branchRemote === ".") {
+		return null;
+	}
+	const url = remotes.get(branchRemote);
+	if (!url) {
+		return null;
+	}
+	return parseGitHubRemoteRepo(url);
+}
+
+export async function detectTrackedRepository(
 	directory: string,
+	branch: string,
+	signal: AbortSignal,
+	execute: Execute = run,
+): Promise<string | null> {
+	try {
+		const out = await execute(
+			"git",
+			["config", "--get-regexp", "^(branch\\..*\\.remote|remote\\..*\\.url)$"],
+			{ cwd: directory, signal },
+		);
+		return parseTrackedRepositoryConfig(out, branch);
+	} catch {
+		return null;
+	}
+}
+
+export async function fetchActivePR(
+	directory: string,
+	branch: string,
 	signal: AbortSignal,
 	execute: Execute = run,
 ): Promise<string> {
-	return execute("gh", ["pr", "view", "--json", PR_VIEW_FIELDS], { cwd: directory, signal });
+	return execute(
+		"gh",
+		["pr", "list", "--state", "open", "--head", branch, "--json", PR_LIST_FIELDS],
+		{ cwd: directory, signal },
+	);
 }
 
 export function countsQuery(ref: PRRef): string {
@@ -253,15 +354,7 @@ function asPositiveInt(value: unknown, label: string): number {
 	return value;
 }
 
-export function parsePRView(
-	text: string,
-): Omit<PullRequest, "unresolvedThreads" | "totalComments"> {
-	let data: unknown;
-	try {
-		data = JSON.parse(text);
-	} catch {
-		throw new Error("Invalid PR response: not JSON");
-	}
+function parsePRData(data: unknown): Omit<PullRequest, "unresolvedThreads" | "totalComments"> {
 	if (!isRecord(data)) {
 		throw new Error("Invalid PR response");
 	}
@@ -310,6 +403,74 @@ export function parsePRView(
 		reviewDecision: oneOf(data.reviewDecision, REVIEW_DECISIONS, ""),
 		statusCheckRollup: rollup,
 	};
+}
+
+export function parsePRView(
+	text: string,
+): Omit<PullRequest, "unresolvedThreads" | "totalComments"> {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		throw new Error("Invalid PR response: not JSON");
+	}
+	return parsePRData(data);
+}
+
+function isMatchingActivePR(
+	entry: Record<string, unknown>,
+	branch: string,
+	trackedHeadRepository: string | null,
+): boolean {
+	if (entry.state !== "OPEN" || entry.headRefName !== branch) {
+		return false;
+	}
+	if (entry.isCrossRepository !== true && entry.isCrossRepository !== false) {
+		return false;
+	}
+	if (typeof entry.url !== "string") {
+		return false;
+	}
+	let parts: PRRef;
+	try {
+		parts = splitPRUrl(entry.url);
+	} catch {
+		return false;
+	}
+	const baseRepository = `${parts.owner}/${parts.repo}`;
+	const headRepository = entry.headRepository;
+	if (!isRecord(headRepository) || typeof headRepository.nameWithOwner !== "string") {
+		return false;
+	}
+	const headRepo = headRepository.nameWithOwner;
+	if (entry.isCrossRepository !== !sameRepoName(headRepo, baseRepository)) {
+		return false;
+	}
+	const expectedHeadRepository = trackedHeadRepository || baseRepository;
+	return sameRepoName(headRepo, expectedHeadRepository);
+}
+
+export function parsePRList(
+	text: string,
+	branch: string,
+	trackedHeadRepository: string | null = null,
+): Omit<PullRequest, "unresolvedThreads" | "totalComments"> | null {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		throw new Error("Invalid PR response: not JSON");
+	}
+	if (!Array.isArray(data)) {
+		throw new Error("Invalid PR response: not list");
+	}
+	for (const item of data) {
+		const entry = asRecord(item, "Invalid PR response");
+		if (isMatchingActivePR(entry, branch, trackedHeadRepository)) {
+			return parsePRData(entry);
+		}
+	}
+	return null;
 }
 
 export function parseCounts(text: string): {
@@ -728,12 +889,15 @@ export function createMonitor({
 		lastFetchAt = now();
 		emit({ loading: true });
 		try {
-			const viewText = await fetchPRView(cwd, abort.signal, execute);
+			const [listText, trackedHeadRepository] = await Promise.all([
+				fetchActivePR(cwd, repo.branch, abort.signal, execute),
+				detectTrackedRepository(cwd, repo.branch, abort.signal, execute),
+			]);
 			if (isStale(expected, cwd, abort.signal)) {
 				return;
 			}
-			const parsed = parsePRView(viewText);
-			if (parsed.headRefName !== repo.branch) {
+			const parsed = parsePRList(listText, repo.branch, trackedHeadRepository);
+			if (!parsed) {
 				emit({ pr: null, error: "", fetchedAt: now() });
 				return;
 			}

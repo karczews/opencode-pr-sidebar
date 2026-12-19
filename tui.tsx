@@ -180,6 +180,18 @@ export default Plugin.define({
 		};
 		// Hide PR data fetched for a previous directory while the monitor catches up.
 		const pr = () => (state().directory === directory() ? state().pr : null);
+		const noActivePR = () => {
+			const snapshot = state();
+			return (
+				snapshot.directory === directory() &&
+				snapshot.pr === null &&
+				snapshot.error === "" &&
+				snapshot.fetchedAt > 0 &&
+				Boolean(snapshot.branch && snapshot.branch !== "HEAD")
+			);
+		};
+		const sidebarVisible = () => Boolean(pr() || state().error || noActivePR());
+		const errorText = () => `${pr() ? "STALE: " : ""}${state().error}`;
 		const theme = () => context.theme;
 		const toast = (message: string, variant: "info" | "success" | "warning" | "error" = "info") =>
 			context.ui.toast.show({ title: "Pull Request", message, variant });
@@ -223,7 +235,7 @@ export default Plugin.define({
 			});
 			// A stable root keeps the slot mounted while the first lookup is in flight.
 			return (
-				<box visible={Boolean(pr() || state().error)} gap={1} flexShrink={0}>
+				<box visible={sidebarVisible()} gap={1} flexShrink={0}>
 					<box
 						flexDirection="row"
 						gap={1}
@@ -254,12 +266,12 @@ export default Plugin.define({
 									/>
 								)}
 							</Show>
-							{state().error ? (
-								<text fg={theme().text.feedback.warning.base}>
-									{pr() ? "STALE: " : ""}
-									{state().error}
-								</text>
-							) : null}
+							<Show when={noActivePR()}>
+								<text fg={theme().text.muted}>No active pull request</text>
+							</Show>
+							<Show when={state().error}>
+								<text fg={theme().text.feedback.warning.base}>{errorText()}</text>
+							</Show>
 							<box flexDirection="row" gap={1} flexWrap="wrap">
 								<ActionButton
 									label={state().loading ? "Refreshing" : "Refresh"}

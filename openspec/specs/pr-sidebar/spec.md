@@ -6,16 +6,24 @@ Gives anyone working on a GitHub-backed branch immediate, trustworthy visibility
 
 ## Requirements
 
-### Requirement: Show pull request for current branch
-The system SHALL detect the working directory's current branch and display its pull request in a single sidebar card.
+### Requirement: Show active pull request for current branch
+The system SHALL detect the working directory's current branch and display only its active open or draft pull request in a single sidebar card. It SHALL use an explicit open-only branch lookup and validate that the pull request's head branch matches the current branch and that its head repository matches the branch's tracking remote repository (falling back to the pull request's base repository when no tracking remote is configured). This preserves fork-based PRs from a fork checkout while excluding unrelated or cross-repository matches.
 
-#### Scenario: Branch with a pull request
-- **WHEN** the working directory is on a branch that has a pull request
+#### Scenario: Branch with an open or draft pull request
+- **WHEN** the working directory is on a branch with an open or draft pull request in the current repository
 - **THEN** the card shows that pull request's number, title, URL, head branch, and base branch.
 
+#### Scenario: Fork checkout with upstream pull request
+- **WHEN** the local branch tracks a fork remote and its open pull request's head repository matches that fork
+- **THEN** the card shows that pull request even when the PR targets an upstream base repository.
+
+#### Scenario: Historical or unrelated pull requests excluded
+- **WHEN** the branch's only pull request is merged or closed, or the lookup returns a pull request whose head repository does not match the branch's tracking remote or base repository
+- **THEN** the system does not display that pull request.
+
 #### Scenario: Branch switch updates card
-- **WHEN** the user switches to a different branch
-- **THEN** the card discards the previous pull request and looks up the new branch's pull request.
+- **WHEN** the user switches to a different branch, repository, or worktree
+- **THEN** the card immediately discards the previous pull request and looks up the new branch's pull request.
 
 ### Requirement: Clickable pull request number with open and copy actions
 The system SHALL make the pull request number a terminal hyperlink, visibly styled as a link, and provide Open-in-browser and Copy-URL actions with a manual-URL fallback. The pull request title SHALL NOT be a link.
@@ -41,11 +49,11 @@ The system SHALL make the pull request number a terminal hyperlink, visibly styl
 - **THEN** the system copies the full pull request URL to the clipboard or reports that copying failed.
 
 ### Requirement: Display lifecycle and branches
-The system SHALL display the pull request lifecycle as one of Open, Draft, Merged, or Closed, plus head and base branch names.
+The system SHALL display the active pull request lifecycle as Open or Draft, plus head and base branch names.
 
 #### Scenario: Lifecycle values
-- **WHEN** the pull request is a draft, merged, closed, or open and ready
-- **THEN** the card shows Draft, Merged, Closed, or Open respectively.
+- **WHEN** the pull request is a draft or open and ready
+- **THEN** the card shows Draft or Open respectively.
 
 ### Requirement: Display review head decision
 The system SHALL display only the pull request's head review decision string.
@@ -75,10 +83,6 @@ The system SHALL display a single merge line derived from merge state, never fro
 #### Scenario: Blocked reasons
 - **WHEN** the pull request is a draft, has conflicts, is blocked by rules, is behind the base, has failing checks, or has changes requested
 - **THEN** the card shows the matching blocked reason instead of Ready to merge.
-
-#### Scenario: Merged or closed
-- **WHEN** the pull request is merged or closed without merging
-- **THEN** the card shows Merged or Closed without merging.
 
 ### Requirement: Display comment counts
 The system SHALL display comment activity as counts only: unresolved review threads and total comments including general conversations.
@@ -112,16 +116,24 @@ The system SHALL refresh automatically on a throttle, after branch or directory 
 - **WHEN** the user activates Refresh
 - **THEN** the system queries immediately even if the automatic throttle has not elapsed.
 
+#### Scenario: Manual refresh cannot restore historical pull requests
+- **WHEN** the user activates Refresh after the active pull request is merged or closed
+- **THEN** the system clears it and does not restore any historical pull request.
+
 #### Scenario: Obsolete responses are discarded
 - **WHEN** the branch or directory changes while a lookup is in flight
 - **THEN** the system aborts or ignores that response and never shows it on the new branch.
 
 ### Requirement: Handle empty and error states
-The system SHALL handle non-Git directories, detached HEAD, branches without a pull request, and lookup failures without showing wrong data.
+The system SHALL handle non-Git directories, detached HEAD, branches without an active pull request, and lookup failures without showing wrong data. It SHALL distinguish a successful empty result from authentication, network, and API errors.
 
-#### Scenario: No pull request for branch
-- **WHEN** the current branch has no pull request
-- **THEN** the card is hidden or shows an explicit no-PR state and MUST NOT show another branch's pull request.
+#### Scenario: No active pull request for branch
+- **WHEN** the current branch has no open or draft pull request and the lookup succeeds
+- **THEN** the card shows `No active pull request` and MUST NOT show a historical, unrelated, or other-branch pull request.
+
+#### Scenario: Empty result versus error
+- **WHEN** the lookup fails due to authentication, rate limit, CLI unavailability, network, or API error
+- **THEN** the card shows the error rather than `No active pull request`.
 
 #### Scenario: Initial lookup failure
 - **WHEN** the first lookup fails for a reason other than absence

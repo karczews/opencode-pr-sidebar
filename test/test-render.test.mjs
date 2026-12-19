@@ -38,6 +38,8 @@ const PR_VIEW = {
 		},
 	],
 	updatedAt: "2026-11-08T12:00:00Z",
+	isCrossRepository: false,
+	headRepository: { nameWithOwner: "owner/repo" },
 };
 
 const COUNTS = {
@@ -52,7 +54,13 @@ const COUNTS = {
 	},
 };
 
-function setupWorktree({ repo = "git", branch = "feature", gh = "ok", pr = {} } = {}) {
+function setupWorktree({
+	repo = "git",
+	branch = "feature",
+	gh = "ok",
+	pr = {},
+	trackedRepo = null,
+} = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pr-sidebar-"));
 	const bin = join(dir, "bin");
 	const repoDir = join(dir, "repo");
@@ -64,6 +72,18 @@ function setupWorktree({ repo = "git", branch = "feature", gh = "ok", pr = {} } 
 		writeFileSync(join(repoDir, "f.txt"), "hi\n");
 		execFileSync("git", ["-C", repoDir, "add", "."]);
 		execFileSync("git", ["-C", repoDir, "commit", "-qm", "init"]);
+		if (trackedRepo) {
+			execFileSync("git", [
+				"-C",
+				repoDir,
+				"remote",
+				"add",
+				"origin",
+				`https://github.com/${trackedRepo}.git`,
+			]);
+			const actualBranch = branch === "detached" ? "feature" : branch;
+			execFileSync("git", ["-C", repoDir, "config", `branch.${actualBranch}.remote`, "origin"]);
+		}
 		if (branch === "detached") {
 			execFileSync("git", ["-C", repoDir, "checkout", "-q", "--detach", "HEAD"]);
 		}
@@ -81,10 +101,11 @@ function setupWorktree({ repo = "git", branch = "feature", gh = "ok", pr = {} } 
 			`echo "gh-called $*" >> ${join(dir, "calls.log")}`,
 			`if [ -f ${join(dir, "fail-now")} ]; then echo "network down" >&2; exit 1; fi`,
 			'case "$GH_MODE" in',
-			'  absent) echo "no pull requests found for branch" >&2; exit 1;;',
+			'  absent) if [ "$1" = "pr" ]; then echo "[]"; exit 0; fi; echo "no pull requests found for branch" >&2; exit 1;;',
 			'  auth) echo "HTTP 401 Bad credentials" >&2; exit 1;;',
 			'  ratelimit) echo "API rate limit exceeded" >&2; exit 1;;',
 			'  *) if [ "$1" = "pr" ]; then',
+			'       if [ "$2" != "list" ]; then echo "unexpected gh pr invocation: $*" >&2; exit 1; fi',
 			`       cat ${join(dir, "pr.json")}; exit 0`,
 			"     fi",
 			`     cat ${join(dir, "counts.json")}; exit 0;;`,
@@ -92,7 +113,7 @@ function setupWorktree({ repo = "git", branch = "feature", gh = "ok", pr = {} } 
 		].join("\n");
 		writeFileSync(join(bin, "gh"), `${script}\n`, { mode: 0o775 });
 
-		writeFileSync(join(dir, "pr.json"), JSON.stringify({ ...PR_VIEW, ...pr }));
+		writeFileSync(join(dir, "pr.json"), JSON.stringify([{ ...PR_VIEW, ...pr }]));
 		writeFileSync(join(dir, "counts.json"), JSON.stringify(COUNTS));
 	}
 	return { dir, repoDir, bin };
@@ -431,17 +452,30 @@ test("sidebar card renders every P0 field for the current-branch PR", async () =
 	});
 });
 
-test("sidebar card hides when the branch has no PR", async () => {
+test("sidebar card shows the explicit empty state when the branch has no open PR", async () => {
 	await runCase({ gh: "absent" }, async (setup, { dir }) => {
-		const frame = await settle(setup);
-		assert.ok(!frame.includes("Pull Request"), "card must stay hidden");
+		const frame = await pollFor(setup, (text) => text.includes("No active pull request"));
+		assert.ok(frame.includes("No active pull request"));
 		assert.ok(!frame.includes("#42"), "must not show another PR");
 		assert.ok(!frame.includes("STALE"), "absent PR is not stale data");
 		assert.ok(
 			!frame.includes("unavailable") && !frame.includes("failed"),
 			"absence is not an error",
 		);
-		assert.ok(ghCalls(dir).length >= 1, "lookup must have been attempted");
+		const calls = ghCalls(dir);
+		assert.ok(
+			calls.some(
+				(line) =>
+					line.includes("pr list") &&
+					line.includes("--state open") &&
+					line.includes("--head feature"),
+			),
+			"lookup must use the explicit open-only branch list",
+		);
+		assert.ok(
+			!calls.some((line) => line.includes("graphql")),
+			"empty result needs no counts query",
+		);
 	});
 });
 
@@ -461,10 +495,10 @@ test("sidebar card hides on detached HEAD without querying GitHub", async () => 
 	});
 });
 
-test("sidebar card hides on branch/PR head mismatch without extra queries", async () => {
+test("sidebar card excludes a branch/PR head mismatch without extra queries", async () => {
 	await runCase({ branch: "other" }, async (setup, { dir }) => {
-		const frame = await settle(setup);
-		assert.ok(!frame.includes("Pull Request"), "card must stay hidden");
+		const frame = await pollFor(setup, (text) => text.includes("No active pull request"));
+		assert.ok(frame.includes("No active pull request"));
 		assert.ok(!frame.includes("#42"), "must never show a mismatched PR");
 		const calls = ghCalls(dir);
 		assert.ok(calls.length >= 1, "lookup must have been attempted");
@@ -481,6 +515,7 @@ test("sidebar card shows authentication errors without PR data", async () => {
 		assert.ok(frame.includes("GitHub authentication required"));
 		assert.ok(!frame.includes("#42"), "must not invent PR data");
 		assert.ok(!frame.includes("STALE"), "initial failure is not stale data");
+		assert.ok(!frame.includes("No active pull request"), "auth failure is not an empty result");
 	});
 });
 
@@ -489,6 +524,7 @@ test("sidebar card shows rate-limit errors without PR data", async () => {
 		const frame = await pollFor(setup, (text) => text.includes("GitHub rate limit reached"));
 		assert.ok(frame.includes("GitHub rate limit reached"));
 		assert.ok(!frame.includes("#42"), "must not invent PR data");
+		assert.ok(!frame.includes("No active pull request"), "rate limit is not an empty result");
 	});
 });
 
@@ -497,6 +533,7 @@ test("sidebar card shows CLI-unavailable errors without PR data", async () => {
 		const frame = await pollFor(setup, (text) => text.includes("GitHub CLI unavailable"));
 		assert.ok(frame.includes("GitHub CLI unavailable"));
 		assert.ok(!frame.includes("#42"), "must not invent PR data");
+		assert.ok(!frame.includes("No active pull request"), "CLI failure is not an empty result");
 	});
 });
 
@@ -514,6 +551,7 @@ test("sidebar card keeps stale data and offers refresh after failures", async ()
 		assert.ok(frame.includes("STALE"), "must mark retained data as stale");
 		assert.ok(frame.includes("#42"), "must retain the last successful PR");
 		assert.ok(frame.includes("PR refresh failed"), "must name the failure kind");
+		assert.ok(!frame.includes("No active pull request"), "stale failure is not an empty result");
 	});
 });
 
@@ -693,12 +731,6 @@ const TONE_CASES = [
 		pr: { mergeStateStatus: "BEHIND" },
 		tones: { "Behind base branch": "warning" },
 	},
-	{
-		name: "closed",
-		pr: { state: "CLOSED" },
-		tones: { Closed: "error", "Closed without merging": "muted" },
-	},
-	{ name: "merged", pr: { state: "MERGED" }, tones: { Merged: "success" } },
 ];
 
 for (const { name, pr, tones } of TONE_CASES) {
@@ -717,3 +749,119 @@ for (const { name, pr, tones } of TONE_CASES) {
 		});
 	});
 }
+
+test("sidebar card shows a draft PR with its details", async () => {
+	await runCase({ pr: { isDraft: true } }, async (setup) => {
+		const frame = await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		for (const expected of [
+			"#42",
+			"Draft",
+			"Review: Approved",
+			"Blocked: draft",
+			"Checks: 1 passed / 1 failed / 0 pending",
+			"1 unresolved / 4 total",
+		]) {
+			assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+		}
+	});
+});
+
+test("sidebar card excludes historical merged and closed PRs", async () => {
+	for (const state of ["MERGED", "CLOSED"]) {
+		await runCase({ pr: { state } }, async (setup, { dir }) => {
+			const frame = await pollFor(setup, (text) => text.includes("No active pull request"));
+			assert.ok(frame.includes("No active pull request"));
+			assert.ok(!frame.includes("#42"), `must not show ${state} PR`);
+			assert.ok(!frame.includes("Example smoke PR"));
+			const calls = ghCalls(dir);
+			assert.ok(!calls.some((line) => line.includes("graphql")), "excluded PR needs no counts");
+		});
+	}
+});
+
+test("sidebar card excludes fork-origin PRs when no matching remote is tracked", async () => {
+	await runCase(
+		{ pr: { isCrossRepository: true, headRepository: { nameWithOwner: "fork/repo" } } },
+		async (setup, { dir }) => {
+			const frame = await pollFor(setup, (text) => text.includes("No active pull request"));
+			assert.ok(frame.includes("No active pull request"));
+			assert.ok(!frame.includes("#42"), "must not show an unrelated fork-origin PR");
+			assert.ok(!ghCalls(dir).some((line) => line.includes("graphql")));
+		},
+	);
+});
+
+test("sidebar card displays a fork-origin PR when the branch tracks that fork remote", async () => {
+	await runCase(
+		{
+			trackedRepo: "fork/repo",
+			pr: { isCrossRepository: true, headRepository: { nameWithOwner: "fork/repo" } },
+		},
+		async (setup) => {
+			const frame = await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			for (const expected of [
+				"#42",
+				"Open",
+				"Review: Approved",
+				"Ready to merge",
+				"Checks: 1 passed / 1 failed / 0 pending",
+				"1 unresolved / 4 total",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+		},
+	);
+});
+
+test("sidebar card excludes a fork-origin PR when the branch tracks a different remote", async () => {
+	await runCase(
+		{
+			trackedRepo: "owner/repo",
+			pr: { isCrossRepository: true, headRepository: { nameWithOwner: "fork/repo" } },
+		},
+		async (setup, { dir }) => {
+			const frame = await pollFor(setup, (text) => text.includes("No active pull request"));
+			assert.ok(frame.includes("No active pull request"));
+			assert.ok(!frame.includes("#42"), "must not show another fork's PR");
+			assert.ok(!ghCalls(dir).some((line) => line.includes("graphql")));
+		},
+	);
+});
+
+test("sidebar card clears an active PR after merge or close and refresh cannot restore it", async () => {
+	for (const terminal of ["MERGED", "CLOSED"]) {
+		await runCase({}, async (setup, { dir }) => {
+			await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			writeFileSync(join(dir, "pr.json"), JSON.stringify([{ ...PR_VIEW, state: terminal }]));
+			const refresh = findButton(setup.captureSpans(), "Refresh");
+			assert.ok(refresh, "Refresh must be visible");
+			await setup.mockMouse.click(refresh.x, refresh.y, 0);
+			const cleared = await pollFor(setup, (text) => text.includes("No active pull request"));
+			assert.ok(cleared.includes("No active pull request"));
+			assert.ok(!cleared.includes("#42"), `must clear ${terminal} PR`);
+			const manual = findButton(setup.captureSpans(), "Refresh");
+			assert.ok(manual, "Refresh must remain available in the empty state");
+			await setup.mockMouse.click(manual.x, manual.y, 0);
+			await setup.flush();
+			await sleep(300);
+			const afterManual = await capture(setup);
+			assert.ok(!afterManual.includes("#42"), "manual refresh must not restore a historical PR");
+			assert.ok(afterManual.includes("No active pull request"));
+		});
+	}
+});
+
+test("sidebar card clears previous PR information on branch switch", async () => {
+	await runCase({}, async (setup, { dir, repoDir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		execFileSync("git", ["-C", repoDir, "checkout", "-q", "-b", "other"]);
+		writeFileSync(join(dir, "pr.json"), "[]");
+		const branchEvent = setup.__harness.events.find((event) => event.type === "vcs.branch.updated");
+		assert.ok(branchEvent, "branch update event must be registered");
+		branchEvent.handler();
+		const frame = await pollFor(setup, (text) => text.includes("No active pull request"));
+		assert.ok(frame.includes("No active pull request"));
+		assert.ok(!frame.includes("Example smoke PR"), "must discard the previous branch PR");
+		assert.ok(!frame.includes("#42"));
+	});
+});
