@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/karczews/opencode-pr-sidebar/compare/v0.2.1...v0.2.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **pr-sidebar:** show active open PRs for fork checkouts ([#63](https://github.com/karczews/opencode-pr-sidebar/issues/63)) ([4d2fdf6](https://github.com/karczews/opencode-pr-sidebar/commit/4d2fdf6e17359c70ddae8b430c2e8f5312ae97e0))
+
 ## [0.2.1](https://github.com/karczews/opencode-pr-sidebar/compare/v0.2.0...v0.2.1) (2026-12-19)
 
 
