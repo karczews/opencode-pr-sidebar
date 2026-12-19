@@ -6,6 +6,12 @@ import { realpathSync } from "node:fs";
 // Gates `npm audit` on moderate+ findings except those listed in
 // audit-exceptions.json with a justification. An allowlisted advisory can
 // never mask a new one: every finding is evaluated individually.
+//
+// The default mode audits production dependencies only (the PR gate). Pass
+// --include-dev to audit build/test tooling too: advisories are published
+// against already-installed versions, so the full tree drifts without any
+// repo change. The scheduled audit workflow runs that mode.
+const INCLUDE_DEV = process.argv.includes("--include-dev");
 const THRESHOLD = new Set(["moderate", "high", "critical"]);
 
 export function advisoryIds(vulnerability) {
@@ -51,9 +57,13 @@ export function evaluate(report, exceptions) {
 
 function loadReport() {
 	let report = null;
+	const args = ["audit", "--json"];
+	if (!INCLUDE_DEV) {
+		args.push("--omit=dev");
+	}
 	try {
 		report = JSON.parse(
-			execFileSync("npm", ["audit", "--json"], {
+			execFileSync("npm", args, {
 				encoding: "utf8",
 				stdio: ["ignore", "pipe", "pipe"],
 			}),
@@ -84,6 +94,11 @@ export function isUsableReport(report) {
 }
 
 function main() {
+	const unknown = process.argv.slice(2).filter((arg) => arg !== "--include-dev");
+	if (unknown.length > 0) {
+		console.error(`check-audit: unknown argument(s): ${unknown.join(", ")}`);
+		process.exit(2);
+	}
 	const exceptions = JSON.parse(readFileSync("audit-exceptions.json", "utf8"));
 	const failures = evaluate(loadReport(), exceptions);
 	if (failures.length > 0) {
@@ -93,11 +108,13 @@ function main() {
 			);
 		}
 		console.error(
-			"check-audit failed: unlisted moderate+ advisories; add entries with justification to audit-exceptions.json only after review",
+			`check-audit failed (${INCLUDE_DEV ? "all dependencies" : "production dependencies"}): unlisted moderate+ advisories; add entries with justification to audit-exceptions.json only after review`,
 		);
 		process.exit(1);
 	}
-	console.log("check-audit ok (no unlisted moderate+ advisories)");
+	console.log(
+		`check-audit ok (${INCLUDE_DEV ? "all dependencies" : "production dependencies"}: no unlisted moderate+ advisories)`,
+	);
 }
 
 function isEntryPoint() {

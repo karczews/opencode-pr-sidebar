@@ -1,6 +1,6 @@
 {
 	"name": "opencode2-pr-sidebar",
-	"version": "0.2.0",
+	"version": "0.2.2",
 	"private": false,
 	"type": "module",
 	"description": "Current-branch GitHub PR card for the OpenCode TUI sidebar",
@@ -40,6 +40,7 @@
 		"check:imports": "node scripts/check-imports.mjs",
 		"lint:commits": "node scripts/check-commits.mjs",
 		"check:audit": "node scripts/check-audit.mjs",
+		"check:audit:all": "node scripts/check-audit.mjs --include-dev",
 		"typecheck": "tsc --noEmit",
 		"test": "node --test test/model.test.ts test/check-imports.test.mjs",
 		"test:render": "node --conditions=browser --test test/test-render.test.mjs",
@@ -65,13 +66,13 @@
 		}
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.7",
-		"@opencode/client": "2.3.0",
-		"@opencode/plugin": "2.3.0",
-		"@opencode/theme": "2.3.0",
-		"@opentui/core": "0.8.4",
-		"@opentui/solid": "0.8.4",
-		"@types/node": "26.6.6",
+		"@biomejs/biome": "2.6.10",
+		"@opencode/client": "2.3.2",
+		"@opencode/plugin": "2.3.2",
+		"@opencode/theme": "2.3.2",
+		"@opentui/core": "0.9.17",
+		"@opentui/solid": "0.9.17",
+		"@types/node": "26.6.11",
 		"solid-js": "1.9.19",
 		"typescript": "^7.0.2"
 	}
