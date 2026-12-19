@@ -47,17 +47,17 @@ jobs:
           fi
           release_prs() {
             if [ -n "$PRS" ] && [ "$PRS" != "null" ]; then
-              jq -r '.[] | "\(.number)\t\(.headBranchName)\t\(.baseBranchName)"' <<<"$PRS"
+              jq -r '.[] | "\(.number)\t\(.headBranchName)"' <<<"$PRS"
             else
               gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
                 --label "autorelease: pending" --limit 1000 \
-                --json number,headRefName,isCrossRepository,baseRefName,labels \
-                --jq '.[] | select((.headRefName | startswith("release-please--")) and (.isCrossRepository == false) and (.baseRefName == "main") and any(.labels[]; .name == "autorelease: pending")) | "\(.number)\t\(.headRefName)\t\(.baseRefName)"'
+                --json number,headRefName,isCrossRepository \
+                --jq '.[] | select((.headRefName | startswith("release-please--")) and (.isCrossRepository == false)) | "\(.number)\t\(.headRefName)"'
             fi
           }
-          while IFS=$'\t' read -r pr branch base; do
-            base_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$base" \
-              -H "Accept: application/vnd.github.raw" --jq '.["."]')"
+          base_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=main" \
+            -H "Accept: application/vnd.github.raw" --jq '.["."]')"
+          while IFS=$'\t' read -r pr branch; do
             pr_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$branch" \
               -H "Accept: application/vnd.github.raw" --jq '.["."]')"
             if [[ "${pr_version%%.*}" -gt "${base_version%%.*}" ]]; then
