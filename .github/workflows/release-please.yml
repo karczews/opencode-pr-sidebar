@@ -50,8 +50,8 @@ jobs:
               jq -r '.[] | "\(.number)\t\(.headBranchName)"' <<<"$PRS"
             else
               gh pr list --repo "$GITHUB_REPOSITORY" --state open --limit 100 \
-                --json number,headRefName,isCrossRepository \
-                --jq '.[] | select((.headRefName | startswith("release-please--")) and (.isCrossRepository == false)) | "\(.number)\t\(.headRefName)"'
+                --json number,headRefName,isCrossRepository,baseRefName,labels \
+                --jq '.[] | select((.headRefName | startswith("release-please--")) and (.isCrossRepository == false) and (.baseRefName == "main") and any(.labels[]; .name == "autorelease: pending")) | "\(.number)\t\(.headRefName)"'
             fi
           }
           while IFS=$'\t' read -r pr branch; do
