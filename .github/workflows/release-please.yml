@@ -30,6 +30,43 @@ jobs:
           # Falls back to GITHUB_TOKEN, whose PRs do not trigger workflows.
           token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
+      # Auto-merge only waits on branch protection's required status checks.
+      # GITHUB_TOKEN-created PRs get approval-gated pull_request runs that
+      # never report checks on their own, so only enable auto-merge when a
+      # workflow-triggering PAT is configured. Major releases stay open for
+      # manual review.
+      - name: Enable auto-merge on release PRs
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          PRS: ${{ steps.release.outputs.prs }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::Skipping auto-merge: RELEASE_PLEASE_TOKEN must be set so release PR checks run automatically."
+            exit 0
+          fi
+          release_prs() {
+            if [ -n "$PRS" ] && [ "$PRS" != "null" ]; then
+              jq -r '.[] | "\(.number)\t\(.headBranchName)"' <<<"$PRS"
+            else
+              gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+                --label "autorelease: pending" --limit 1000 \
+                --json number,headRefName,isCrossRepository \
+                --jq '.[] | select((.headRefName | startswith("release-please--")) and (.isCrossRepository == false)) | "\(.number)\t\(.headRefName)"'
+            fi
+          }
+          base_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=main" \
+            -H "Accept: application/vnd.github.raw" --jq '.["."]')"
+          while IFS=$'\t' read -r pr branch; do
+            pr_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$branch" \
+              -H "Accept: application/vnd.github.raw" --jq '.["."]')"
+            if [[ "${pr_version%%.*}" -gt "${base_version%%.*}" ]]; then
+              echo "::notice::PR #$pr: major release $pr_version stays open for manual review"
+              continue
+            fi
+            gh pr merge --auto --squash --repo "$GITHUB_REPOSITORY" "$pr"
+          done < <(release_prs)
+
   publish-npm:
     name: publish to npm
     needs: release
