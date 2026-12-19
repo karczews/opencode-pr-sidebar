@@ -348,6 +348,19 @@ test("detectTrackedRepository resolves the branch tracking remote repository", a
 		await detectTrackedRepository("/repo", "feature", signal, async () => localTracking),
 		null,
 	);
+	const urlTracking = [
+		"branch.feature.remote git@github.com:fork/repo.git",
+		"remote.origin.url https://github.com/owner/repo.git",
+	].join("\n");
+	assert.equal(
+		await detectTrackedRepository("/repo", "feature", signal, async () => urlTracking),
+		"fork/repo",
+	);
+	const unknownRemote = "branch.feature.remote missing";
+	assert.equal(
+		await detectTrackedRepository("/repo", "feature", signal, async () => unknownRemote),
+		null,
+	);
 });
 
 test("errorKind classifies lookup failures", () => {

@@ -147,10 +147,9 @@ function parseTrackedRepositoryConfig(output, branch) {
     if (branchRemote === ".") {
         return null;
     }
-    const url = remotes.get(branchRemote);
-    if (!url) {
-        return null;
-    }
+    // branch.<name>.remote is normally a remote name, but tools such as
+    // `gh pr checkout` can store a URL directly for a fork PR branch.
+    const url = remotes.get(branchRemote) ?? branchRemote;
     return parseGitHubRemoteRepo(url);
 }
 export async function detectTrackedRepository(directory, branch, signal, execute = run) {
