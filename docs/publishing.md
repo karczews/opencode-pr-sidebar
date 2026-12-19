@@ -39,9 +39,10 @@ publishes keep working.
 1. Merged `feat:` / `fix:` commits (Conventional Commits) make release-please
    open or update a release PR on `main`; `docs:` / `chore:` / `test:` /
    `refactor:` commits do not trigger a release.
-2. Release PRs auto-merge once the required checks pass (this requires a
-   `RELEASE_PLEASE_TOKEN` secret so CI runs on release PRs); merging the
-   release PR creates the GitHub release and tag. The `release-please` job reports
+2. Patch/minor release PRs auto-merge once the required checks pass (this
+   requires a `RELEASE_PLEASE_TOKEN` secret so CI runs on release PRs); major
+   release PRs stay open for manual review. Merging the release PR creates
+   the GitHub release and tag. The `release-please` job reports
    `release_created`, which triggers the `publish-npm` job in
    `.github/workflows/release-please.yml`.
 3. That job checks out the tagged code, installs from `.nvmrc`, verifies npm ≥

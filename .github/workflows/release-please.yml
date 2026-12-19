@@ -33,7 +33,8 @@ jobs:
       # Auto-merge only waits on branch protection's required status checks.
       # GITHUB_TOKEN-created PRs get approval-gated pull_request runs that
       # never report checks on their own, so only enable auto-merge when a
-      # workflow-triggering PAT is configured.
+      # workflow-triggering PAT is configured. Major releases stay open for
+      # manual review.
       - name: Enable auto-merge on release PRs
         if: steps.release.outputs.prs_created == 'true'
         env:
@@ -44,9 +45,14 @@ jobs:
             echo "::warning::Skipping auto-merge: RELEASE_PLEASE_TOKEN must be set so release PR checks run automatically."
             exit 0
           fi
-          while IFS= read -r pr; do
+          while IFS=$'\t' read -r pr title; do
+            version="${title##* }"
+            if [[ "$version" =~ ^[1-9][0-9]*\.0\.0$ ]]; then
+              echo "::notice::PR #$pr: major release $version stays open for manual review"
+              continue
+            fi
             gh pr merge --auto --squash --repo "$GITHUB_REPOSITORY" "$pr"
-          done < <(jq -r '.[].number' <<<"$PRS")
+          done < <(jq -r '.[] | "\(.number)\t\(.title)"' <<<"$PRS")
 
   publish-npm:
     name: publish to npm
