@@ -13,6 +13,7 @@ Versions are managed by [release-please](https://github.com/googleapis/release-p
 major after); `docs`/`chore`/`test`/`refactor` alone trigger no release.
 Conventional commits on `main` accumulate into a release PR that bumps
 `package.json`/`package-lock.json`, updates `CHANGELOG.md`, and tags
-`vX.Y.Z` — merge it to publish. Do not bump versions manually; CI rejects
+`vX.Y.Z` — patch/minor releases auto-merge once checks pass; major releases
+stay open for manual review. Do not bump versions manually; CI rejects
 version edits in feature PRs. The pinned install command in the README's
 Install section always points at the latest tag.
