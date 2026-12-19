@@ -19,12 +19,14 @@ jobs:
   release:
     name: release-please
     runs-on: ubuntu-latest
+    env:
+      HAS_SHIP_IT_SQUIRREL_CREDENTIALS: ${{ vars.SHIP_IT_SQUIRREL_CLIENT_ID != '' && secrets.SHIP_IT_SQUIRREL_PRIVATE_KEY != '' }}
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
     steps:
       - name: Mint Ship It Squirrel token
         id: app-token
-        if: vars.SHIP_IT_SQUIRREL_CLIENT_ID != ''
+        if: env.HAS_SHIP_IT_SQUIRREL_CREDENTIALS == 'true'
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.SHIP_IT_SQUIRREL_CLIENT_ID }}
