@@ -60,6 +60,7 @@ function setupWorktree({
 	gh = "ok",
 	pr = {},
 	trackedRepo = null,
+	trackedRemoteUrl = null,
 } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pr-sidebar-"));
 	const bin = join(dir, "bin");
@@ -72,17 +73,24 @@ function setupWorktree({
 		writeFileSync(join(repoDir, "f.txt"), "hi\n");
 		execFileSync("git", ["-C", repoDir, "add", "."]);
 		execFileSync("git", ["-C", repoDir, "commit", "-qm", "init"]);
-		if (trackedRepo) {
+		if (trackedRepo || trackedRemoteUrl) {
+			const originRepo = trackedRepo ?? "owner/repo";
 			execFileSync("git", [
 				"-C",
 				repoDir,
 				"remote",
 				"add",
 				"origin",
-				`https://github.com/${trackedRepo}.git`,
+				`https://github.com/${originRepo}.git`,
 			]);
 			const actualBranch = branch === "detached" ? "feature" : branch;
-			execFileSync("git", ["-C", repoDir, "config", `branch.${actualBranch}.remote`, "origin"]);
+			execFileSync("git", [
+				"-C",
+				repoDir,
+				"config",
+				`branch.${actualBranch}.remote`,
+				trackedRemoteUrl ?? "origin",
+			]);
 		}
 		if (branch === "detached") {
 			execFileSync("git", ["-C", repoDir, "checkout", "-q", "--detach", "HEAD"]);
@@ -805,6 +813,27 @@ test("sidebar card displays a fork-origin PR when the branch tracks that fork re
 				"Review: Approved",
 				"Ready to merge",
 				"Checks: 1 passed / 1 failed / 0 pending",
+				"1 unresolved / 4 total",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+		},
+	);
+});
+
+test("sidebar card displays a fork-origin PR when the branch tracks the fork URL directly", async () => {
+	await runCase(
+		{
+			trackedRemoteUrl: "git@github.com:fork/repo.git",
+			pr: { isCrossRepository: true, headRepository: { nameWithOwner: "fork/repo" } },
+		},
+		async (setup) => {
+			const frame = await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			for (const expected of [
+				"#42",
+				"Open",
+				"Review: Approved",
+				"Ready to merge",
 				"1 unresolved / 4 total",
 			]) {
 				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
