@@ -34,14 +34,32 @@ For extra hardening, set **Settings → Publishing access → Require two-factor
 authentication and disallow tokens** after trusted publishing works; OIDC
 publishes keep working.
 
+## Release automation app (`ship-it-squirrel`)
+
+The `release-please` workflow mints a short-lived token for the
+`ship-it-squirrel` GitHub App to create and auto-merge release PRs. Install the
+App on this repository with **Contents**, **Issues**, and **Pull requests**
+read/write permissions, then configure:
+
+- Repository variable `SHIP_IT_SQUIRREL_CLIENT_ID`: the App's Client ID.
+- Repository secret `SHIP_IT_SQUIRREL_PRIVATE_KEY`: the contents of a private
+  key generated on the App's General page, including the BEGIN/END lines.
+
+The old `RELEASE_PLEASE_TOKEN` secret is no longer used and can be removed.
+Without the App credentials the workflow falls back to `GITHUB_TOKEN` for
+release-PR creation and skips auto-merge with a warning, so releases stay manual.
+
 ## How a release is published
 
 1. Merged `feat:` / `fix:` commits (Conventional Commits) make release-please
    open or update a release PR on `main`; `docs:` / `chore:` / `test:` /
    `refactor:` commits do not trigger a release.
-2. Merging the release PR creates the GitHub release and tag. The
-   `release-please` job reports `release_created`, which triggers the
-   `publish-npm` job in `.github/workflows/release-please.yml`.
+2. Patch/minor release PRs auto-merge once the required checks pass (this
+   requires the `ship-it-squirrel` GitHub App to be configured so CI runs on
+   release PRs); major release PRs stay open for manual review. Merging the
+   release PR creates the GitHub release and tag. The `release-please` job
+   reports `release_created`, which triggers the `publish-npm` job in
+   `.github/workflows/release-please.yml`.
 3. That job checks out the tagged code, installs from `.nvmrc`, verifies npm ≥
    11.5.1 (the documented minimum), runs `npm ci` and `npm run verify:dist`,
    then runs `npm publish`. It has only `contents: read` and `id-token: write`

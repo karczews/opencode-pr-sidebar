@@ -5,11 +5,11 @@
 
 Current-branch GitHub pull request card for the OpenCode TUI sidebar.
 
-It shows the pull request for the working directory's current branch: lifecycle,
-review, checks, merge readiness, and activity at a glance. The card is read-only,
-uses your authenticated GitHub CLI, and makes no model calls. The full behavior
-contract lives in
-[`openspec/specs/pr-sidebar/spec.md`](openspec/specs/pr-sidebar/spec.md).
+It shows the open or draft pull request for the working directory's current branch:
+lifecycle, review, checks, merge readiness, and activity at a glance. Historical
+merged or closed pull requests are never shown. The card is read-only, uses your
+authenticated GitHub CLI, and makes no model calls. The full behavior contract lives
+in [`openspec/specs/pr-sidebar/spec.md`](openspec/specs/pr-sidebar/spec.md).
 
 ![Pull request card demo](docs/assets/card.gif)
 
@@ -27,7 +27,7 @@ contract lives in
 ```sh
 opencode plugin add opencode2-pr-sidebar
 # pin a published version if you prefer:
-opencode plugin add opencode2-pr-sidebar@0.2.0
+opencode plugin add opencode2-pr-sidebar@0.2.2
 ```
 <!-- x-release-please-end -->
 
@@ -39,7 +39,7 @@ Update later with `opencode plugin update opencode2-pr-sidebar`.
 ```sh
 opencode plugin add github:karczews/opencode-pr-sidebar
 # pin a release tag if you prefer:
-opencode plugin add 'github:karczews/opencode-pr-sidebar#v0.2.0'
+opencode plugin add 'github:karczews/opencode-pr-sidebar#v0.2.2'
 ```
 <!-- x-release-please-end -->
 
@@ -66,7 +66,7 @@ notes.
 
 ## Walkthrough
 
-1. Open a repository checkout whose current branch has a pull request.
+1. Open a repository checkout whose current branch has an open or draft pull request.
 2. The card appears in the sidebar, expanded:
 
    ```
@@ -94,6 +94,11 @@ notes.
 6. Click the header to collapse or expand the card. `ctrl+p` exposes the same
    actions as `PR: Open on GitHub`, `PR: Copy URL`, and `PR: Refresh status`.
 
-If the branch has no pull request, the card stays hidden. A failed first lookup
-shows a short error, and a failed refresh keeps the last good data marked
-`STALE`.
+If the branch has no open pull request, the card shows `No active pull request`.
+A merged or closed pull request is cleared on the next successful refresh and is
+never shown as historical activity. A failed first lookup shows a short error, and
+a failed refresh keeps the last good data marked `STALE`.
+
+Fork-based pull requests are supported when the local branch tracks its fork
+remote: the card matches the PR head repository to that tracking remote while
+excluding unrelated cross-repository PRs.
