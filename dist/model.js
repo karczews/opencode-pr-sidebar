@@ -84,21 +84,30 @@ export function parseGitHubRemoteRepo(url) {
     if (!value) {
         return null;
     }
+    // Keep the host in the identity so remotes on other hosts (for example a
+    // GitLab mirror) cannot match a GitHub pull request by owner and name alone.
+    let host = "";
     let path = "";
     if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) {
         try {
-            path = new URL(value).pathname;
+            const parsed = new URL(value);
+            host = parsed.hostname;
+            path = parsed.pathname;
         }
         catch {
             return null;
         }
     }
     else {
-        const match = /^(?:[^@/]+@)?[^:/]+:(.+)$/.exec(value);
-        if (!match?.[1]) {
+        const match = /^(?:[^@/]+@)?([^:/]+):(.+)$/.exec(value);
+        if (!match?.[1] || !match[2]) {
             return null;
         }
-        path = match[1];
+        host = match[1];
+        path = match[2];
+    }
+    if (!host) {
+        return null;
     }
     const normalized = path.replace(/^\/+/, "").replace(/\/+$/, "");
     const parts = normalized.split("/");
@@ -113,7 +122,7 @@ export function parseGitHubRemoteRepo(url) {
     if (!repo) {
         return null;
     }
-    return `${owner}/${repo}`;
+    return `${host.toLowerCase()}/${owner}/${repo}`;
 }
 function sameRepoName(left, right) {
     return left.toLowerCase() === right.toLowerCase();
@@ -126,7 +135,7 @@ function parseConfigEntry(line) {
     return { key: line.slice(0, space), value: line.slice(space + 1).trim() };
 }
 function parseTrackedRepositoryConfig(output, branch) {
-    const remotes = new Map();
+    const remotes = new Set();
     let branchRemote = "";
     for (const line of output.split("\n")) {
         const entry = parseConfigEntry(line);
@@ -137,32 +146,74 @@ function parseTrackedRepositoryConfig(output, branch) {
             branchRemote = entry.value;
         }
         const remote = /^remote\.(.+)\.url$/.exec(entry.key);
-        if (remote?.[1] && !remotes.has(remote[1])) {
-            remotes.set(remote[1], entry.value);
+        if (remote?.[1]) {
+            remotes.add(remote[1]);
         }
     }
-    if (!branchRemote) {
-        return null;
+    if (!branchRemote || branchRemote === ".") {
+        return { status: "none" };
     }
-    if (branchRemote === ".") {
-        return null;
+    if (remotes.has(branchRemote)) {
+        return { status: "remote", name: branchRemote };
     }
     // branch.<name>.remote is normally a remote name, but tools such as
     // `gh pr checkout` can store a URL directly for a fork PR branch.
-    const url = remotes.get(branchRemote) ?? branchRemote;
-    return parseGitHubRemoteRepo(url);
+    return { status: "direct", value: branchRemote };
+}
+function hasExitCode(error, code) {
+    return typeof error === "object" && error !== null && error.code === code;
 }
 export async function detectTrackedRepository(directory, branch, signal, execute = run) {
+    let out;
     try {
-        const out = await execute("git", ["config", "--get-regexp", "^(branch\\..*\\.remote|remote\\..*\\.url)$"], { cwd: directory, signal });
-        return parseTrackedRepositoryConfig(out, branch);
+        out = await execute("git", ["config", "--get-regexp", "^(branch\\..*\\.remote|remote\\..*\\.url)$"], { cwd: directory, signal });
     }
-    catch {
-        return null;
+    catch (error) {
+        // git config exits 1 when no keys match; other failures are operational.
+        if (hasExitCode(error, 1)) {
+            return { status: "none" };
+        }
+        throw error;
     }
+    const config = parseTrackedRepositoryConfig(out, branch);
+    if (config.status === "none") {
+        return { status: "none" };
+    }
+    let url;
+    if (config.status === "direct") {
+        url = config.value;
+    }
+    else {
+        try {
+            // Resolve the effective URL so Git's url.<base>.insteadOf rules apply.
+            url = await execute("git", ["remote", "get-url", config.name], {
+                cwd: directory,
+                signal,
+            });
+        }
+        catch (error) {
+            if (hasExitCode(error, 2)) {
+                return { status: "unresolved" };
+            }
+            throw error;
+        }
+    }
+    const repository = parseGitHubRemoteRepo(url);
+    return repository ? { status: "resolved", repository } : { status: "unresolved" };
 }
 export async function fetchActivePR(directory, branch, signal, execute = run) {
-    return execute("gh", ["pr", "list", "--state", "open", "--head", branch, "--json", PR_LIST_FIELDS], { cwd: directory, signal });
+    return execute("gh", [
+        "pr",
+        "list",
+        "--state",
+        "open",
+        "--head",
+        branch,
+        "--limit",
+        "1000",
+        "--json",
+        PR_LIST_FIELDS,
+    ], { cwd: directory, signal });
 }
 export function countsQuery(ref) {
     if (!Number.isInteger(ref.number) || ref.number < 1) {
@@ -311,8 +362,10 @@ function isMatchingActivePR(entry, branch, trackedHeadRepository) {
         return false;
     }
     let parts;
+    let host;
     try {
         parts = splitPRUrl(entry.url);
+        host = new URL(entry.url).hostname.toLowerCase();
     }
     catch {
         return false;
@@ -326,10 +379,15 @@ function isMatchingActivePR(entry, branch, trackedHeadRepository) {
     if (entry.isCrossRepository !== !sameRepoName(headRepo, baseRepository)) {
         return false;
     }
-    const expectedHeadRepository = trackedHeadRepository || baseRepository;
-    return sameRepoName(headRepo, expectedHeadRepository);
+    if (trackedHeadRepository.status === "unresolved") {
+        return false;
+    }
+    const expectedHeadRepository = trackedHeadRepository.status === "resolved"
+        ? trackedHeadRepository.repository
+        : `${host}/${baseRepository}`;
+    return sameRepoName(`${host}/${headRepo}`, expectedHeadRepository);
 }
-export function parsePRList(text, branch, trackedHeadRepository = null) {
+export function parsePRList(text, branch, trackedHeadRepository = { status: "none" }) {
     let data;
     try {
         data = JSON.parse(text);
@@ -388,8 +446,11 @@ export function errorKind(error) {
         ? error
         : {};
     const text = String(detail.stderr ?? detail.message ?? "");
-    if (/no pull requests? found|no GitHub remotes|none of the git remotes.*GitHub/i.test(text)) {
+    if (/no pull requests? found/i.test(text)) {
         return "absent";
+    }
+    if (/no GitHub remotes|none of the git remotes.*GitHub/i.test(text)) {
+        return "no-github-remote";
     }
     if (detail.code === "ENOENT") {
         return "cli-missing";
@@ -573,6 +634,7 @@ export const displayError = {
     "cli-missing": "GitHub CLI unavailable",
     auth: "GitHub authentication required",
     "rate-limit": "GitHub rate limit reached",
+    "no-github-remote": "No GitHub remote configured",
     "refresh-failed": "PR refresh failed",
 };
 export function createMonitor({ directory, publish, execute = run, now = Date.now, }) {
