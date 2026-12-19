@@ -19,16 +19,74 @@ jobs:
   release:
     name: release-please
     runs-on: ubuntu-latest
+    env:
+      HAS_SHIP_IT_SQUIRREL_CREDENTIALS: ${{ vars.SHIP_IT_SQUIRREL_CLIENT_ID != '' && secrets.SHIP_IT_SQUIRREL_PRIVATE_KEY != '' }}
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
     steps:
+      - name: Mint Ship It Squirrel token
+        id: app-token
+        if: env.HAS_SHIP_IT_SQUIRREL_CREDENTIALS == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.SHIP_IT_SQUIRREL_CLIENT_ID }}
+          private-key: ${{ secrets.SHIP_IT_SQUIRREL_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
       - name: Run release-please
         id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
         with:
-          # A PAT named RELEASE_PLEASE_TOKEN lets release PRs trigger CI.
-          # Falls back to GITHUB_TOKEN, whose PRs do not trigger workflows.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          # The Ship It Squirrel app token lets release PRs trigger CI.
+          # Falls back to GITHUB_TOKEN, whose PRs require workflow approval.
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
+
+      # Auto-merge only waits on branch protection's required status checks.
+      # GITHUB_TOKEN-created PRs get approval-gated pull_request runs that
+      # never report checks on their own, so only enable auto-merge when the
+      # Ship It Squirrel app token is available. Major releases stay open for
+      # manual review.
+      - name: Enable auto-merge on release PRs
+        if: github.event_name == 'push' && steps.release.outputs.release_created != 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PRS: ${{ steps.release.outputs.prs }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::Skipping auto-merge: Ship It Squirrel app token unavailable (set SHIP_IT_SQUIRREL_CLIENT_ID and SHIP_IT_SQUIRREL_PRIVATE_KEY)."
+            exit 0
+          fi
+          release_prs() {
+            if [ -n "$PRS" ] && [ "$PRS" != "null" ]; then
+              jq -r '.[] | "\(.number)\t\(.headBranchName)"' <<<"$PRS"
+            else
+              gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+                --label "autorelease: pending" --limit 1000 \
+                --json number,headRefName,isCrossRepository \
+                --jq '.[] | select((.headRefName | startswith("release-please--")) and (.isCrossRepository == false)) | "\(.number)\t\(.headRefName)"'
+            fi
+          }
+          if ! candidates="$(release_prs)"; then
+            echo "::error::Failed to discover open release PRs."
+            exit 1
+          fi
+          if [ -z "$candidates" ]; then
+            exit 0
+          fi
+          base_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=main" \
+            -H "Accept: application/vnd.github.raw" --jq '.["."]')"
+          while IFS=$'\t' read -r pr branch; do
+            pr_version="$(gh api "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$branch" \
+              -H "Accept: application/vnd.github.raw" --jq '.["."]')"
+            if [[ "${pr_version%%.*}" -gt "${base_version%%.*}" ]]; then
+              echo "::notice::PR #$pr: major release $pr_version stays open for manual review"
+              gh pr merge --disable-auto --repo "$GITHUB_REPOSITORY" "$pr" || true
+              continue
+            fi
+            gh pr merge --auto --squash --repo "$GITHUB_REPOSITORY" "$pr"
+          done <<<"$candidates"
 
   publish-npm:
     name: publish to npm
@@ -47,7 +105,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: npm

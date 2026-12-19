@@ -238,6 +238,12 @@ export default Plugin.define({
     };
     // Hide PR data fetched for a previous directory while the monitor catches up.
     const pr = () => state().directory === directory() ? state().pr : null;
+    const noActivePR = () => {
+      const snapshot = state();
+      return snapshot.directory === directory() && snapshot.pr === null && snapshot.error === "" && snapshot.fetchedAt > 0 && Boolean(snapshot.branch && snapshot.branch !== "HEAD");
+    };
+    const sidebarVisible = () => Boolean(pr() || state().error || noActivePR());
+    const errorText = () => `${pr() ? "STALE: " : ""}${state().error}`;
     const theme = () => context.theme;
     const toast = (message, variant = "info") => context.ui.toast.show({
       title: "Pull Request",
@@ -330,18 +336,32 @@ export default Plugin.define({
               },
               onOpen: open
             })
-          }), _$memo(() => _$memo(() => !!state().error)() ? (() => {
-            var _el$40 = _$createElement("text");
-            _$insert(_el$40, () => pr() ? "STALE: " : "", null);
-            _$insert(_el$40, () => state().error, null);
-            _$effect(_$p => _$setProp(_el$40, "fg", theme().text.feedback.warning.base, _$p));
-            return _el$40;
-          })() : null), (() => {
-            var _el$39 = _$createElement("box");
-            _$setProp(_el$39, "flexDirection", "row");
-            _$setProp(_el$39, "gap", 1);
-            _$setProp(_el$39, "flexWrap", "wrap");
-            _$insert(_el$39, _$createComponent(ActionButton, {
+          }), _$createComponent(Show, {
+            get when() {
+              return noActivePR();
+            },
+            get children() {
+              var _el$39 = _$createElement("text");
+              _$insertNode(_el$39, _$createTextNode(`No active pull request`));
+              _$effect(_$p => _$setProp(_el$39, "fg", theme().text.muted, _$p));
+              return _el$39;
+            }
+          }), _$createComponent(Show, {
+            get when() {
+              return state().error;
+            },
+            get children() {
+              var _el$41 = _$createElement("text");
+              _$insert(_el$41, errorText);
+              _$effect(_$p => _$setProp(_el$41, "fg", theme().text.feedback.warning.base, _$p));
+              return _el$41;
+            }
+          }), (() => {
+            var _el$42 = _$createElement("box");
+            _$setProp(_el$42, "flexDirection", "row");
+            _$setProp(_el$42, "gap", 1);
+            _$setProp(_el$42, "flexWrap", "wrap");
+            _$insert(_el$42, _$createComponent(ActionButton, {
               get label() {
                 return state().loading ? "Refreshing" : "Refresh";
               },
@@ -353,25 +373,25 @@ export default Plugin.define({
               },
               onPress: () => monitor?.tick(true)
             }), null);
-            _$insert(_el$39, _$createComponent(ActionButton, {
+            _$insert(_el$42, _$createComponent(ActionButton, {
               label: "Copy URL",
               get theme() {
                 return theme();
               },
               onPress: () => void copy()
             }), null);
-            _$insert(_el$39, _$createComponent(ActionButton, {
+            _$insert(_el$42, _$createComponent(ActionButton, {
               label: "Open",
               get theme() {
                 return theme();
               },
               onPress: () => void open()
             }), null);
-            return _el$39;
+            return _el$42;
           })()] : null;
         })(), null);
         _$effect(_p$ => {
-          var _v$13 = Boolean(pr() || state().error),
+          var _v$13 = sidebarVisible(),
             _v$14 = theme().text.base,
             _v$15 = theme().text.base;
           _v$13 !== _p$.e && (_p$.e = _$setProp(_el$33, "visible", _v$13, _p$.e));
