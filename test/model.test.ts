@@ -58,6 +58,16 @@ test("run scrubs repository-selecting env vars", async () => {
 	}
 });
 
+test("run allows a larger output buffer when requested", async () => {
+	const bytes = 3 * 1024 * 1024;
+	const out = await run(process.execPath, ["-e", `process.stdout.write("x".repeat(${bytes}))`], {
+		cwd: process.cwd(),
+		signal: new AbortController().signal,
+		maxBuffer: 4 * 1024 * 1024,
+	});
+	assert.equal(out.length, bytes);
+});
+
 test("run rejects on timeout", async () => {
 	await assert.rejects(
 		run(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], {
@@ -311,8 +321,10 @@ test("countsQuery validates the PR number", () => {
 
 test("fetch helpers use the locked argv shapes", async () => {
 	const calls: { file: string; args: string[] }[] = [];
-	const execute: Execute = async (file, args) => {
+	const options: (RunOptions | undefined)[] = [];
+	const execute: Execute = async (file, args, opts) => {
 		calls.push({ file, args });
+		options.push(opts);
 		return "{}";
 	};
 	const signal = new AbortController().signal;
@@ -339,6 +351,7 @@ test("fetch helpers use the locked argv shapes", async () => {
 	});
 	const fields = prList.args[9];
 	assert.ok(fields);
+	assert.ok((options[0]?.maxBuffer ?? 0) >= 32 * 1024 * 1024);
 	assert.ok(fields.includes("statusCheckRollup"));
 	assert.ok(fields.includes("isCrossRepository"));
 	assert.ok(fields.includes("headRepository"));

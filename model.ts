@@ -91,12 +91,16 @@ export type RunOptions = {
 	signal: AbortSignal;
 	input?: string;
 	timeoutMs?: number;
+	maxBuffer?: number;
 };
+
+const DEFAULT_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
+const PR_LIST_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 
 export function run(
 	file: string,
 	args: string[],
-	{ cwd, signal, input, timeoutMs = 15_000 }: RunOptions,
+	{ cwd, signal, input, timeoutMs = 15_000, maxBuffer = DEFAULT_MAX_BUFFER_BYTES }: RunOptions,
 ): Promise<string> {
 	return new Promise((resolve, reject) => {
 		const env: NodeJS.ProcessEnv = {
@@ -112,7 +116,7 @@ export function run(
 		const child = execFile(
 			file,
 			args,
-			{ cwd, env, signal, timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024 },
+			{ cwd, env, signal, timeout: timeoutMs, maxBuffer },
 			(error, stdout, stderr) => {
 				if (error) {
 					reject(Object.assign(error, { stderr }));
@@ -315,7 +319,7 @@ export async function fetchActivePR(
 			"--json",
 			PR_LIST_FIELDS,
 		],
-		{ cwd: directory, signal },
+		{ cwd: directory, signal, maxBuffer: PR_LIST_MAX_BUFFER_BYTES },
 	);
 }
 
