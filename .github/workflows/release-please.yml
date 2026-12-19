@@ -22,27 +22,38 @@ jobs:
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
     steps:
+      - name: Mint Ship It Squirrel token
+        id: app-token
+        if: vars.SHIP_IT_SQUIRREL_CLIENT_ID != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.SHIP_IT_SQUIRREL_CLIENT_ID }}
+          private-key: ${{ secrets.SHIP_IT_SQUIRREL_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
       - name: Run release-please
         id: release
         uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
         with:
-          # A PAT named RELEASE_PLEASE_TOKEN lets release PRs trigger CI.
-          # Falls back to GITHUB_TOKEN, whose PRs do not trigger workflows.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+          # The Ship It Squirrel app token lets release PRs trigger CI.
+          # Falls back to GITHUB_TOKEN, whose PRs require workflow approval.
+          token: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
 
       # Auto-merge only waits on branch protection's required status checks.
       # GITHUB_TOKEN-created PRs get approval-gated pull_request runs that
-      # never report checks on their own, so only enable auto-merge when a
-      # workflow-triggering PAT is configured. Major releases stay open for
+      # never report checks on their own, so only enable auto-merge when the
+      # Ship It Squirrel app token is available. Major releases stay open for
       # manual review.
       - name: Enable auto-merge on release PRs
         if: github.event_name == 'push'
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PRS: ${{ steps.release.outputs.prs }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::Skipping auto-merge: RELEASE_PLEASE_TOKEN must be set so release PR checks run automatically."
+            echo "::warning::Skipping auto-merge: Ship It Squirrel app token unavailable (set SHIP_IT_SQUIRREL_CLIENT_ID and SHIP_IT_SQUIRREL_PRIVATE_KEY)."
             exit 0
           fi
           release_prs() {
