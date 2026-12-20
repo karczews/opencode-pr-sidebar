@@ -7,6 +7,11 @@ import {
 	cleanBody,
 	type CommentPreview,
 	commentPreviewMarkdown,
+	checkLinkOf,
+	checkNameOf,
+	checkOutcomeOf,
+	checkStatusOf,
+	checksByStatus,
 	copyToClipboard,
 	COMMENT_PAGE_SIZE,
 	countsQuery,
@@ -133,6 +138,37 @@ test("parsePRView accepts a valid payload and normalizes lenient fields", () => 
 	assert.equal(unknownEnums.reviewDecision, "");
 	assert.equal(unknownEnums.mergeStateStatus, "UNKNOWN");
 	assert.equal(unknownEnums.mergeable, "UNKNOWN");
+});
+
+test("parsePRView retains check link targets from the rollup payload", () => {
+	const pr = parsePRView(
+		JSON.stringify({
+			...prViewBase,
+			statusCheckRollup: [
+				{
+					__typename: "CheckRun",
+					name: "build",
+					status: "COMPLETED",
+					conclusion: "SUCCESS",
+					detailsUrl: "https://github.com/owner/repo/actions/runs/1/job/2",
+				},
+				{
+					__typename: "StatusContext",
+					context: "ci/external",
+					state: "SUCCESS",
+					targetUrl: "https://status.example.com/builds/9",
+				},
+				{ __typename: "CheckRun", name: "plain", status: "IN_PROGRESS" },
+			],
+		}),
+	);
+	assert.equal(
+		pr.statusCheckRollup[0]?.detailsUrl,
+		"https://github.com/owner/repo/actions/runs/1/job/2",
+	);
+	assert.equal(pr.statusCheckRollup[1]?.targetUrl, "https://status.example.com/builds/9");
+	assert.equal(pr.statusCheckRollup[2]?.detailsUrl, undefined);
+	assert.equal(pr.statusCheckRollup[2]?.targetUrl, undefined);
 });
 
 test("parsePRView rejects malformed payloads", () => {
@@ -1193,6 +1229,112 @@ test("summarizeChecks aggregates without inventing results", () => {
 		{ __typename: "StatusContext", state: "SKIPPED" },
 	]);
 	assert.deepEqual(counts, { passed: 2, failed: 8, pending: 3, skipped: 3 });
+});
+
+test("checkStatusOf classifies every rollup entry shape", () => {
+	const cases: Array<[Parameters<typeof checkStatusOf>[0], string]> = [
+		[{ __typename: "CheckRun", status: "QUEUED" }, "pending"],
+		[{ __typename: "CheckRun", status: "IN_PROGRESS", conclusion: "" }, "pending"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" }, "passed"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SKIPPED" }, "skipped"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "NEUTRAL" }, "skipped"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" }, "failed"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "CANCELLED" }, "failed"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "TIMED_OUT" }, "failed"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "ACTION_REQUIRED" }, "failed"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "STARTUP_FAILURE" }, "failed"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "STALE" }, "failed"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "WEIRD_NEW_STATE" }, "pending"],
+		[{ __typename: "CheckRun", status: "COMPLETED" }, "pending"],
+		[{ __typename: "StatusContext", state: "SUCCESS" }, "passed"],
+		[{ __typename: "StatusContext", state: "FAILURE" }, "failed"],
+		[{ __typename: "StatusContext", state: "ERROR" }, "failed"],
+		[{ __typename: "StatusContext", state: "EXPECTED" }, "pending"],
+		[{ __typename: "StatusContext", state: "SKIPPED" }, "skipped"],
+		[{ __typename: "StatusContext", state: "PENDING" }, "pending"],
+	];
+	for (const [check, expected] of cases) {
+		assert.equal(checkStatusOf(check), expected, JSON.stringify(check));
+	}
+});
+
+test("checksByStatus groups entries in card order without losing any", () => {
+	const rollup = [
+		{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+		{ __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE" },
+		{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS" },
+		{ __typename: "CheckRun", name: "nightly", status: "COMPLETED", conclusion: "SKIPPED" },
+		{ __typename: "StatusContext", context: "ci/external", state: "SUCCESS" },
+		{ __typename: "CheckRun", name: "mystery", status: "COMPLETED", conclusion: "WEIRD" },
+	];
+	const grouped = checksByStatus(rollup);
+	assert.deepEqual(Object.keys(grouped), ["passed", "failed", "pending", "skipped"]);
+	assert.deepEqual(
+		grouped.passed.map((check) => checkNameOf(check)),
+		["build", "ci/external"],
+	);
+	assert.deepEqual(
+		grouped.failed.map((check) => checkNameOf(check)),
+		["lint"],
+	);
+	assert.deepEqual(
+		grouped.pending.map((check) => checkNameOf(check)),
+		["test", "mystery"],
+	);
+	assert.deepEqual(
+		grouped.skipped.map((check) => checkNameOf(check)),
+		["nightly"],
+	);
+	assert.equal(
+		Object.values(grouped).reduce((total, entries) => total + entries.length, 0),
+		rollup.length,
+	);
+	assert.deepEqual(summarizeChecks(rollup), {
+		passed: grouped.passed.length,
+		failed: grouped.failed.length,
+		pending: grouped.pending.length,
+		skipped: grouped.skipped.length,
+	});
+});
+
+test("checkNameOf and checkOutcomeOf render cleaned row text", () => {
+	assert.equal(checkNameOf({ __typename: "CheckRun", name: "  build\tcheck  " }), "build check");
+	assert.equal(checkNameOf({ __typename: "StatusContext", context: "ci/external" }), "ci/external");
+	assert.equal(checkNameOf({ __typename: "CheckRun", name: "" }), "Unknown check");
+	assert.equal(checkNameOf({}), "Unknown check");
+	assert.equal(
+		checkOutcomeOf({ __typename: "CheckRun", status: "COMPLETED", conclusion: "WEIRD" }),
+		"COMPLETED · WEIRD",
+	);
+	assert.equal(checkOutcomeOf({ __typename: "StatusContext", state: "SUCCESS" }), "SUCCESS");
+	assert.equal(checkOutcomeOf({ __typename: "CheckRun", status: "IN_PROGRESS" }), "IN_PROGRESS");
+	assert.equal(checkOutcomeOf({}), "");
+});
+
+test("checkLinkOf accepts only clean https targets", () => {
+	assert.equal(
+		checkLinkOf({ detailsUrl: "https://github.com/owner/repo/actions/runs/1/job/2" }),
+		"https://github.com/owner/repo/actions/runs/1/job/2",
+	);
+	assert.equal(
+		checkLinkOf({ targetUrl: "https://status.example.com/builds/9" }),
+		"https://status.example.com/builds/9",
+	);
+	assert.equal(
+		checkLinkOf({
+			targetUrl: "https://status.example.com/first",
+			detailsUrl: "https://github.com/owner/repo/actions/runs/1/job/2",
+		}),
+		"https://status.example.com/first",
+	);
+	assert.equal(checkLinkOf({}), undefined);
+	assert.equal(checkLinkOf({ detailsUrl: "" }), undefined);
+	assert.equal(checkLinkOf({ detailsUrl: "http://github.com/owner/repo/runs/1" }), undefined);
+	assert.equal(checkLinkOf({ detailsUrl: "https://user:pass@github.com/runs/1" }), undefined);
+	assert.equal(checkLinkOf({ detailsUrl: "https://github.com/runs/1 2" }), undefined);
+	assert.equal(checkLinkOf({ detailsUrl: "https://github.com/runs/\u0007bell" }), undefined);
+	assert.equal(checkLinkOf({ detailsUrl: "not a url" }), undefined);
+	assert.equal(checkLinkOf({ detailsUrl: "javascript:alert(1)" }), undefined);
 });
 
 test("checksLineOf summarizes the check counts", () => {
