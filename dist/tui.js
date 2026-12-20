@@ -12,7 +12,7 @@ import { Plugin } from "opentui:runtime-module:%40opencode%2Fplugin%2Ftui";
 import { useRenderer, useTerminalDimensions } from "opentui:runtime-module:%40opentui%2Fsolid";
 import { CodeRenderable, SyntaxStyle, TextAttributes, isRenderable } from "opentui:runtime-module:%40opentui%2Fcore";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "opentui:runtime-module:solid-js";
-import { ageOf, checksLineOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, MERGE_TONE, openBrowser, summarize } from "./model.js";
+import { ageOf, checksLineOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, MERGE_TONE, openBrowser, summarize, unresolvedCountLabel } from "./model.js";
 const POLL_MS = 5000;
 const PREVIEW_TITLES = {
   unresolved: "Unresolved review threads",
@@ -403,9 +403,10 @@ function PrCard(props) {
     _$insert(_el$33, () => props.pr.changedFiles, _el$38);
     _$insertNode(_el$39, _el$40);
     _$setProp(_el$39, "flexDirection", "row");
+    _$setProp(_el$39, "flexWrap", "wrap");
     _$insert(_el$39, _$createComponent(CountTarget, {
       get label() {
-        return `${props.pr.unresolvedThreads} unresolved`;
+        return unresolvedCountLabel(props.pr);
       },
       get theme() {
         return props.theme;
@@ -683,6 +684,20 @@ export default Plugin.define({
         palette: true,
         enabled: () => Boolean(pr()),
         run: () => void copy()
+      }, {
+        id: "pr-sidebar.preview-unresolved",
+        title: "PR: Preview unresolved comments",
+        group: "Pull Request",
+        palette: true,
+        enabled: () => Boolean(pr()),
+        run: () => openCommentPreview("unresolved")
+      }, {
+        id: "pr-sidebar.preview-all",
+        title: "PR: Preview all comments",
+        group: "Pull Request",
+        palette: true,
+        enabled: () => Boolean(pr()),
+        run: () => openCommentPreview("all")
       }, {
         id: "pr-sidebar.refresh",
         title: "PR: Refresh status",

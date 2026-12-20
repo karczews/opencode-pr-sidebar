@@ -22,6 +22,14 @@
 - [x] 4.1 Add the `@opentui/core` runtime-module mapping to `scripts/compile.mjs` (`opentui:runtime-module:%40opentui%2Fcore`), run `npm run compile`, and verify `npm run verify:dist` exits 0 with regenerated `dist/tui.js` and `dist/model.js`
 - [x] 4.2 Run the full `npm run check` (format, lint, import check, typecheck, dist verification, model tests, registration test, render tests) and verify it exits 0
 
+## 5. Review follow-up
+
+- [x] 5.1 Mark capped unresolved counts as a lower bound in the model, card, and spec; verify model/render tests
+- [x] 5.2 Wrap count targets at narrow widths and verify with a narrow-width render test
+- [x] 5.3 Retry oversized comment payloads with reduced page caps and verify fallback tests
+- [x] 5.4 Make body sanitization, code-fence containment, and UTC timestamps normative; verify tests
+- [x] 5.5 Add palette commands for both previews and verify keyboard-layer render test
+
 ## Workflow follow-up
 
 - Commit the implementation using Conventional Commits (for example `feat(pr-sidebar): preview comments in dialog on count click`) after review.

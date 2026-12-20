@@ -222,27 +222,41 @@ export const COMMENT_PAGE_SIZE = 100;
 export const REVIEW_PAGE_SIZE = 100;
 export const THREAD_PAGE_SIZE = 100;
 export const THREAD_COMMENT_PAGE_SIZE = 50;
-export function countsQuery(ref) {
+const FULL_COUNT_PAGES = {
+    comments: COMMENT_PAGE_SIZE,
+    reviews: REVIEW_PAGE_SIZE,
+    threads: THREAD_PAGE_SIZE,
+    threadComments: THREAD_COMMENT_PAGE_SIZE,
+};
+// When bodies push the full response past the output buffer, retry with at
+// most 102 bodies while keeping thread resolution data for the first page.
+const FALLBACK_COUNT_PAGES = {
+    comments: 1,
+    reviews: 1,
+    threads: THREAD_PAGE_SIZE,
+    threadComments: 1,
+};
+function countsQueryWithPages(ref, pages) {
     if (!Number.isInteger(ref.number) || ref.number < 1) {
         throw new Error("Invalid PR number");
     }
     return `query {
 		repository(owner: ${JSON.stringify(ref.owner)}, name: ${JSON.stringify(ref.repo)}) {
 			pullRequest(number: ${ref.number}) {
-				comments(first: ${COMMENT_PAGE_SIZE}) {
+				comments(first: ${pages.comments}) {
 					totalCount
 					nodes { author { login } createdAt body }
 				}
-				reviews(first: ${REVIEW_PAGE_SIZE}) {
+				reviews(first: ${pages.reviews}) {
 					totalCount
 					nodes { author { login } state createdAt body }
 				}
-				reviewThreads(first: ${THREAD_PAGE_SIZE}) {
+				reviewThreads(first: ${pages.threads}) {
 					totalCount
 					nodes {
 						isResolved
 						path
-						comments(first: ${THREAD_COMMENT_PAGE_SIZE}) {
+						comments(first: ${pages.threadComments}) {
 							totalCount
 							nodes { author { login } createdAt body }
 						}
@@ -252,12 +266,37 @@ export function countsQuery(ref) {
 		}
 	}`;
 }
-export async function fetchCounts(ref, directory, signal, execute = run) {
-    return execute("gh", ["api", "graphql", "-f", `query=${countsQuery(ref)}`], {
+export function countsQuery(ref) {
+    return countsQueryWithPages(ref, FULL_COUNT_PAGES);
+}
+function fallbackCountsQuery(ref) {
+    return countsQueryWithPages(ref, FALLBACK_COUNT_PAGES);
+}
+function isOutputOverflow(error) {
+    if (!isRecord(error)) {
+        return false;
+    }
+    const detail = error;
+    return (detail.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
+        /maxBuffer length exceeded/i.test(String(detail.message ?? "")));
+}
+async function executeCountsQuery(query, directory, signal, execute) {
+    return execute("gh", ["api", "graphql", "-f", `query=${query}`], {
         cwd: directory,
         signal,
         maxBuffer: COMMENT_DATA_MAX_BUFFER_BYTES,
     });
+}
+export async function fetchCounts(ref, directory, signal, execute = run) {
+    try {
+        return await executeCountsQuery(countsQuery(ref), directory, signal, execute);
+    }
+    catch (error) {
+        if (signal.aborted || !isOutputOverflow(error)) {
+            throw error;
+        }
+        return executeCountsQuery(fallbackCountsQuery(ref), directory, signal, execute);
+    }
 }
 function isRecord(value) {
     return typeof value === "object" && value !== null;
@@ -550,8 +589,45 @@ export function formatPreviewTimestamp(value) {
     const minutes = pad(date.getUTCMinutes());
     return `${year}-${month}-${day} ${hours}:${minutes} UTC`;
 }
+function openFenceOn(line) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const marker = match?.[1];
+    const char = marker?.[0];
+    if (!marker || !char) {
+        return undefined;
+    }
+    if (char === "`" && (match?.[2] ?? "").includes("`")) {
+        return undefined;
+    }
+    return { char, length: marker.length };
+}
+function closesFence(line, fence) {
+    const stripped = line.replace(/^ {0,3}/, "").trimEnd();
+    return stripped.length >= fence.length && [...stripped].every((part) => part === fence.char);
+}
+function closeUnclosedFences(body) {
+    let open;
+    for (const line of body.split("\n")) {
+        if (!open) {
+            open = openFenceOn(line);
+            continue;
+        }
+        const current = open;
+        if (closesFence(line, current)) {
+            open = undefined;
+        }
+    }
+    if (!open) {
+        return body;
+    }
+    return `${body}\n${open.char.repeat(open.length)}`;
+}
 function bodyOrPlaceholder(value, placeholder) {
-    return cleanBody(value) || placeholder;
+    const body = cleanBody(value);
+    if (!body) {
+        return placeholder;
+    }
+    return closeUnclosedFences(body);
 }
 function commentMarkdown(comment, index, placeholder) {
     const author = clean(comment.author) || "unknown";
@@ -618,6 +694,10 @@ export function commentPreviewMarkdown(preview, mode) {
     return mode === "unresolved"
         ? unresolvedPreviewMarkdown(preview)
         : allCommentsPreviewMarkdown(preview);
+}
+export function unresolvedCountLabel(pr) {
+    const lowerBound = pr.preview.threads.length < pr.preview.totals.threads;
+    return `${pr.unresolvedThreads}${lowerBound ? "+" : ""} unresolved`;
 }
 export function errorKind(error) {
     const detail = error && typeof error === "object"

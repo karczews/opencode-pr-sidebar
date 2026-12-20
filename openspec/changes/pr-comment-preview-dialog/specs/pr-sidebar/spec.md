@@ -49,15 +49,30 @@ The system SHALL open a preview dialog showing all comments when the user activa
 - **THEN** the dialog shows an explicit empty message such as No comments and no invented entries.
 
 ### Requirement: Handle preview data limits and failures
-The system SHALL bound fetched preview data to fixed page caps and handle truncated, empty, and failed comment data explicitly, never presenting missing data as complete or successful.
+The system SHALL bound fetched preview data to fixed page caps and handle truncated, empty, oversized, and failed comment data explicitly, never presenting missing data as complete or successful.
 
 #### Scenario: Preview data truncated at the fetch cap
 - **WHEN** a comment, review, or review-thread collection has more entries than the fetch cap
-- **THEN** the dialog shows the fetched entries and an explicit notice that more entries exist, such as Showing first 100 of N, while the card's counts continue to show the totals reported by GitHub.
+- **THEN** the dialog shows the fetched entries and an explicit notice that more entries exist, such as Showing first 100 of N, the card's total-comment count continues to show the total reported by GitHub, and when the review-thread page is capped the card marks the unresolved count as a lower bound such as 4+ unresolved.
+
+#### Scenario: Oversized preview payload falls back to reduced pages
+- **WHEN** the full comment preview response exceeds the fetch output buffer
+- **THEN** the system retries with reduced page caps (one comment, one review, and one thread comment per thread while keeping the first thread page) so counts and a truncated preview still refresh with explicit notices, or uses the existing error and stale-data behavior if the retry also fails.
 
 #### Scenario: Comment data fetch fails or is malformed
 - **WHEN** fetching comment preview data fails or returns a malformed payload
 - **THEN** the existing error and stale-data behavior applies: a first failure shows an error without a pull request card, and a later failure keeps the last successful card and preview data with the stale warning, never showing invented or empty preview data as a successful result.
+
+### Requirement: Render preview content safely
+The system SHALL sanitize every comment, review, and thread body before markdown rendering in both preview modes by removing terminal control, escape, and bidi sequences, and SHALL contain any unclosed code fence to its entry. The system SHALL format every preview creation time in UTC.
+
+#### Scenario: Sanitized bodies and contained fences
+- **WHEN** either preview mode renders a body containing terminal controls or an unclosed code fence
+- **THEN** the body renders without those controls and the unclosed fence closes before any later entry.
+
+#### Scenario: UTC creation times
+- **WHEN** either preview mode renders a comment, review, or thread reply with a creation time
+- **THEN** the time displays in UTC such as 2026-12-19 12:00 UTC rather than the host's local timezone.
 
 ### Requirement: Dismiss comment preview without sidebar change
 The system SHALL present preview content modally with its own Escape handler and close affordance, and dismissing it SHALL clear terminal selection and leave the sidebar card unchanged and untransformed.
@@ -73,3 +88,10 @@ The system SHALL present preview content modally with its own Escape handler and
 #### Scenario: Preview text stays out of sidebar and toasts
 - **WHEN** the preview is opened, scrolled, or closed
 - **THEN** comment bodies render only inside the scrollable dialog, no preview content is shown in a toast or added to the sidebar, and the sidebar card's size and layout do not shift.
+
+### Requirement: Open comment previews from the command palette
+The system SHALL expose keyboard-reachable command palette actions for unresolved-thread previews and all-comments previews whenever an active pull request is available.
+
+#### Scenario: Preview commands open dialogs
+- **WHEN** the user runs PR: Preview unresolved comments or PR: Preview all comments from the command palette on an active pull request
+- **THEN** the matching preview dialog opens for the current pull request, and both commands are disabled when no active pull request is available.
