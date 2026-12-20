@@ -7,11 +7,16 @@ import {
 	cleanBody,
 	type CommentPreview,
 	commentPreviewMarkdown,
+	checkDurationOf,
+	checkFailureGloss,
+	attachCheckDetails,
+	checkDetailsQuery,
 	checkLinkOf,
 	checkNameOf,
 	checkOutcomeOf,
 	checkStatusOf,
 	checksByStatus,
+	type CheckEntry,
 	copyToClipboard,
 	COMMENT_PAGE_SIZE,
 	countsQuery,
@@ -22,6 +27,7 @@ import {
 	type Execute,
 	errorKind,
 	fetchActivePR,
+	fetchCheckDetails,
 	fetchCounts,
 	formatPreviewTimestamp,
 	lifecycleOf,
@@ -30,6 +36,7 @@ import {
 	mergeLineOf,
 	type Monitor,
 	openBrowser,
+	parseCheckDetails,
 	parseCounts,
 	parseGitHubRemoteRepo,
 	parsePRList,
@@ -169,6 +176,116 @@ test("parsePRView retains check link targets from the rollup payload", () => {
 	assert.equal(pr.statusCheckRollup[1]?.targetUrl, "https://status.example.com/builds/9");
 	assert.equal(pr.statusCheckRollup[2]?.detailsUrl, undefined);
 	assert.equal(pr.statusCheckRollup[2]?.targetUrl, undefined);
+});
+
+test("parsePRView retains check workflow and timing fields from the rollup payload", () => {
+	const pr = parsePRView(
+		JSON.stringify({
+			...prViewBase,
+			statusCheckRollup: [
+				{
+					__typename: "CheckRun",
+					name: "check",
+					workflowName: "CI",
+					status: "COMPLETED",
+					conclusion: "FAILURE",
+					startedAt: "2026-09-10T12:00:00Z",
+					completedAt: "2026-09-10T12:12:00Z",
+					detailsUrl: "https://github.com/owner/repo/actions/runs/1/job/2",
+				},
+				{
+					__typename: "StatusContext",
+					context: "ci/external",
+					state: "ERROR",
+					targetUrl: "https://status.example.com/builds/9",
+				},
+				{ __typename: "CheckRun", name: "plain", status: "IN_PROGRESS" },
+			],
+		}),
+	);
+	assert.equal(pr.statusCheckRollup[0]?.workflowName, "CI");
+	assert.equal(pr.statusCheckRollup[0]?.startedAt, "2026-09-10T12:00:00Z");
+	assert.equal(pr.statusCheckRollup[0]?.completedAt, "2026-09-10T12:12:00Z");
+	assert.equal(pr.statusCheckRollup[1]?.workflowName, undefined);
+	assert.equal(pr.statusCheckRollup[1]?.startedAt, undefined);
+	assert.equal(pr.statusCheckRollup[1]?.completedAt, undefined);
+	assert.equal(pr.statusCheckRollup[2]?.workflowName, undefined);
+	assert.equal(pr.statusCheckRollup[2]?.startedAt, undefined);
+	assert.equal(pr.statusCheckRollup[2]?.completedAt, undefined);
+});
+
+test("checkFailureGloss names the reason, workflow, and duration for failed rows only", () => {
+	const timed = { startedAt: "2026-09-10T12:00:00Z", completedAt: "2026-09-10T12:12:00Z" };
+	const cases: Array<[Parameters<typeof checkFailureGloss>[0], string | undefined]> = [
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" }, "failed"],
+		[
+			{
+				__typename: "CheckRun",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				workflowName: "CI",
+				...timed,
+			},
+			"CI · failed · 12m",
+		],
+		[
+			{
+				__typename: "CheckRun",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				workflowName: "  CI\n Actions ",
+			},
+			"CI Actions · failed",
+		],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "CANCELLED" }, "cancelled"],
+		[
+			{
+				__typename: "CheckRun",
+				status: "COMPLETED",
+				conclusion: "TIMED_OUT",
+				startedAt: "2026-09-10T12:00:00Z",
+				completedAt: "2026-09-10T13:02:00Z",
+			},
+			"timed out after 1h 2m",
+		],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "TIMED_OUT" }, "timed out"],
+		[
+			{ __typename: "CheckRun", status: "COMPLETED", conclusion: "ACTION_REQUIRED" },
+			"action required",
+		],
+		[
+			{ __typename: "CheckRun", status: "COMPLETED", conclusion: "STARTUP_FAILURE" },
+			"startup failure",
+		],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "STALE" }, "stale"],
+		[{ __typename: "StatusContext", state: "FAILURE" }, "failed"],
+		[{ __typename: "StatusContext", state: "ERROR" }, "error"],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "WEIRD_NEW_STATE" }, undefined],
+		[{ __typename: "CheckRun", status: "COMPLETED" }, undefined],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" }, undefined],
+		[{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SKIPPED" }, undefined],
+		[{ __typename: "CheckRun", status: "IN_PROGRESS", conclusion: "FAILURE" }, undefined],
+		[{ __typename: "StatusContext", state: "SUCCESS" }, undefined],
+		[{ __typename: "StatusContext", state: "PENDING" }, undefined],
+		[{ __typename: "StatusContext", state: "SKIPPED" }, undefined],
+	];
+	for (const [check, expected] of cases) {
+		assert.equal(checkFailureGloss(check), expected, JSON.stringify(check));
+	}
+});
+
+test("checkDurationOf formats floored durations and rejects invalid ranges", () => {
+	const at = (startedAt: string, completedAt: string) => ({ startedAt, completedAt });
+	assert.equal(checkDurationOf(at("2026-09-10T12:00:00Z", "2026-09-10T12:00:45Z")), "45s");
+	assert.equal(checkDurationOf(at("2026-09-10T12:00:15Z", "2026-09-10T12:12:45Z")), "12m");
+	assert.equal(checkDurationOf(at("2026-09-10T12:00:00Z", "2026-09-10T12:01:00Z")), "1m");
+	assert.equal(checkDurationOf(at("2026-09-10T12:00:00Z", "2026-09-10T13:00:00Z")), "1h");
+	assert.equal(checkDurationOf(at("2026-09-10T12:00:00Z", "2026-09-10T13:05:00Z")), "1h 5m");
+	assert.equal(checkDurationOf({}), undefined);
+	assert.equal(checkDurationOf({ startedAt: "2026-09-10T12:00:00Z" }), undefined);
+	assert.equal(checkDurationOf(at("not-a-date", "2026-09-10T12:00:00Z")), undefined);
+	assert.equal(checkDurationOf(at("2026-09-10T12:00:00Z", "not-a-date")), undefined);
+	assert.equal(checkDurationOf(at("2026-09-10T12:12:00Z", "2026-09-10T12:00:00Z")), undefined);
 });
 
 test("parsePRView rejects malformed payloads", () => {
@@ -962,6 +1079,259 @@ test("fetchCounts does not retry other failures or aborted requests", async () =
 	assert.equal(calls, 2, "aborted overflow must not retry");
 });
 
+test("checkDetailsQuery validates the PR number and fetches capped annotations and steps", () => {
+	assert.throws(() => checkDetailsQuery({ owner: "o", repo: "r", number: 0 }));
+	const query = checkDetailsQuery({ owner: "o", repo: "r", number: 42 });
+	assert.match(query, /pullRequest\(number: 42\)/);
+	assert.match(query, /commits\(last: 1\)/);
+	assert.match(query, /contexts\(first: 100\)/);
+	assert.match(query, /annotations\(first: 3\)/);
+	assert.match(query, /steps\(first: 20\)/);
+	assert.match(query, /totalCount/);
+	assert.match(query, /annotationLevel/);
+	assert.match(query, /databaseId/);
+	assert.match(query, /detailsUrl/);
+});
+
+function detailPayload(nodes: unknown[]): string {
+	return JSON.stringify({
+		data: {
+			repository: {
+				pullRequest: {
+					commits: {
+						nodes: [
+							{
+								commit: {
+									statusCheckRollup: {
+										contexts: { nodes },
+									},
+								},
+							},
+						],
+					},
+				},
+			},
+		},
+	});
+}
+
+const detailNode = {
+	__typename: "CheckRun",
+	databaseId: 222,
+	detailsUrl: "https://github.com/o/r/actions/runs/1/job/222",
+	annotations: {
+		totalCount: 5,
+		nodes: [
+			{
+				annotationLevel: "FAILURE",
+				title: "",
+				message: "Process completed with exit code 1.",
+				path: ".github",
+			},
+			{
+				annotationLevel: "WARNING",
+				title: "Lint",
+				message: "Second warning",
+				path: "src/app.ts",
+			},
+		],
+	},
+	steps: {
+		nodes: [
+			{ name: "Set up job", conclusion: "SUCCESS", number: 1 },
+			{ name: "Run checks", conclusion: "FAILURE", number: 5 },
+		],
+	},
+};
+
+test("parseCheckDetails parses annotations and steps with totals and sanitization", () => {
+	const hostile = `boom\u0007\u202eexploit\nsecond line  ${"x".repeat(400)}`;
+	const details = parseCheckDetails(
+		detailPayload([
+			{
+				...detailNode,
+				annotations: {
+					totalCount: 9,
+					nodes: [
+						{
+							annotationLevel: "WEIRD_LEVEL",
+							title: " T ",
+							message: hostile,
+							path: " .github/workflows/ci.yml ",
+						},
+						{ annotationLevel: "FAILURE", title: "", message: "   ", path: ".github" },
+						"not-a-record",
+					],
+				},
+				steps: {
+					nodes: [
+						{ name: "Late failure", conclusion: "FAILURE", number: 9 },
+						{ name: "Run tests", conclusion: "FAILURE", number: 5 },
+						{ name: "Skipped later", conclusion: "SKIPPED", number: 12 },
+					],
+				},
+			},
+			{ __typename: "StatusContext", context: "ci/external", state: "FAILURE" },
+		]),
+	);
+	assert.equal(details.length, 1);
+	const [detail] = details;
+	assert.ok(detail);
+	assert.equal(detail.detailsUrl, "https://github.com/o/r/actions/runs/1/job/222");
+	assert.equal(detail.databaseId, 222);
+	assert.equal(detail.annotationTotal, 9);
+	assert.equal(detail.annotations.length, 1);
+	const [annotation] = detail.annotations;
+	assert.ok(annotation);
+	assert.equal(annotation.level, "FAILURE");
+	assert.equal(annotation.title, "T");
+	assert.equal(annotation.path, ".github/workflows/ci.yml");
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: assert sanitized output carries no terminal controls.
+	assert.ok(!/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(annotation.message));
+	assert.ok(!annotation.message.includes("\n"));
+	assert.equal(annotation.message.length, 300);
+	assert.equal(detail.failedStep, "Run tests");
+});
+
+test("parseCheckDetails falls back to connection order when step numbers are missing", () => {
+	const details = parseCheckDetails(
+		detailPayload([
+			{
+				...detailNode,
+				steps: {
+					nodes: [
+						{ name: "First failure", conclusion: "FAILURE" },
+						{ name: "Second failure", conclusion: "FAILURE" },
+					],
+				},
+			},
+		]),
+	);
+	assert.equal(details[0]?.failedStep, "First failure");
+});
+
+test("parseCheckDetails rejects malformed envelopes", () => {
+	assert.throws(() => parseCheckDetails("not json"));
+	assert.throws(() => parseCheckDetails("{}"));
+	assert.throws(() => parseCheckDetails(JSON.stringify({ data: { repository: {} } })));
+});
+
+test("attachCheckDetails joins failed runs by URL, never by name, and discards other detail", () => {
+	const urlA = "https://github.com/o/r/actions/runs/1/job/111";
+	const urlB = "https://github.com/o/r/actions/runs/1/job/222";
+	const rollup: CheckEntry[] = [
+		{
+			__typename: "CheckRun",
+			name: "check",
+			status: "COMPLETED",
+			conclusion: "FAILURE",
+			detailsUrl: urlA,
+		},
+		{
+			__typename: "CheckRun",
+			name: "check",
+			status: "COMPLETED",
+			conclusion: "FAILURE",
+			detailsUrl: urlB,
+		},
+		{
+			__typename: "CheckRun",
+			name: "build",
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			detailsUrl: "https://github.com/o/r/actions/runs/1/job/333",
+		},
+		{ __typename: "StatusContext", context: "ci/external", state: "FAILURE", detailsUrl: urlA },
+		{
+			__typename: "CheckRun",
+			name: "lonely",
+			status: "COMPLETED",
+			conclusion: "CANCELLED",
+			detailsUrl: "https://github.com/o/r/actions/runs/1/job/999",
+		},
+	];
+	const details = parseCheckDetails(
+		detailPayload([
+			{
+				...detailNode,
+				databaseId: 222,
+				detailsUrl: urlB,
+				steps: { nodes: [{ name: "B step", conclusion: "FAILURE", number: 2 }] },
+			},
+			{
+				...detailNode,
+				databaseId: 333,
+				detailsUrl: "https://github.com/o/r/actions/runs/1/job/333",
+			},
+		]),
+	);
+	const attached = attachCheckDetails(rollup, details);
+	assert.equal(attached[0]?.annotations, undefined, "same-name run A must not take run B detail");
+	assert.equal(attached[0]?.failedStep, undefined);
+	assert.equal(attached[1]?.failedStep, "B step");
+	assert.equal(attached[1]?.annotationTotal, 5);
+	assert.equal(attached[2]?.annotations, undefined, "passed runs keep no detail");
+	assert.equal(attached[2]?.failedStep, undefined);
+	assert.equal(attached[3]?.annotations, undefined, "StatusContext rows are gloss-only");
+	assert.equal(attached[4]?.annotations, undefined, "unmatched failed runs stay gloss-only");
+	assert.equal(rollup[1]?.annotations, undefined, "attach must not mutate the input rollup");
+	const fallback = attachCheckDetails(
+		[
+			{
+				__typename: "CheckRun",
+				name: "check",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://github.com/o/r/actions/runs/7/job/444?check=1",
+			},
+		],
+		parseCheckDetails(
+			detailPayload([
+				{
+					...detailNode,
+					databaseId: 444,
+					detailsUrl: "https://github.com/o/r/actions/runs/7/job/444",
+					steps: { nodes: [{ name: "Fallback step", conclusion: "FAILURE", number: 3 }] },
+				},
+			]),
+		),
+	);
+	assert.equal(fallback[0]?.failedStep, "Fallback step");
+});
+
+test("fetchCheckDetails returns parsed detail and degrades to none on any failure", async () => {
+	const calls: { file: string; args: string[]; maxBuffer?: number }[] = [];
+	const ok: Execute = async (file, args, opts) => {
+		calls.push({ file, args, maxBuffer: opts?.maxBuffer });
+		return detailPayload([detailNode]);
+	};
+	const signal = new AbortController().signal;
+	const details = await fetchCheckDetails(
+		{ owner: "o", repo: "r", number: 7 },
+		"/repo",
+		signal,
+		ok,
+	);
+	assert.equal(details.length, 1);
+	assert.equal(details[0]?.failedStep, "Run checks");
+	assert.equal(calls.length, 1);
+	assert.equal(calls[0]?.file, "gh");
+	assert.ok(calls[0]?.args.includes("graphql"));
+	assert.ok((calls[0]?.maxBuffer ?? 0) >= 32 * 1024 * 1024);
+	const throwing: Execute = async () => {
+		throw new Error("network down");
+	};
+	assert.deepEqual(
+		await fetchCheckDetails({ owner: "o", repo: "r", number: 7 }, "/repo", signal, throwing),
+		[],
+	);
+	const malformed: Execute = async () => "{}";
+	assert.deepEqual(
+		await fetchCheckDetails({ owner: "o", repo: "r", number: 7 }, "/repo", signal, malformed),
+		[],
+	);
+});
+
 test("detectRepo resolves this repository and rejects non-repositories", async () => {
 	const signal = new AbortController().signal;
 	const here = await detectRepo(process.cwd(), signal);
@@ -1489,9 +1859,12 @@ type MonitorHarness = {
 	monitor: Monitor;
 	states: Snapshot[];
 	ghCalls: number;
+	detailCalls: number;
 	setBranch: (branch: string) => void;
 	setFailure: (failure: unknown) => void;
 	setList: (entries: unknown[]) => void;
+	setDetailText: (value: string | undefined) => void;
+	setDetailFailure: (failure: unknown) => void;
 	setTrackedRepo: (repo: string | null) => void;
 	setClock: (value: number) => void;
 	flush: () => Promise<void>;
@@ -1504,6 +1877,9 @@ function setupMonitor(): MonitorHarness {
 	let list: unknown[] = [monitorBase];
 	let trackedRepo: string | null = null;
 	let ghCalls = 0;
+	let detailCalls = 0;
+	let detailText: string | undefined;
+	let detailFailure: unknown;
 	const states: Snapshot[] = [];
 	const pending: {
 		resolve: (value: string) => void;
@@ -1532,6 +1908,13 @@ function setupMonitor(): MonitorHarness {
 				throw failure;
 			}
 			if (args.includes("graphql")) {
+				if (args.join(" ").includes("commits(last: 1)")) {
+					detailCalls++;
+					if (detailFailure) {
+						throw detailFailure;
+					}
+					return detailText ?? detailPayload([detailNode]);
+				}
 				return monitorCounts();
 			}
 			if (pending.length > 0) {
@@ -1549,6 +1932,9 @@ function setupMonitor(): MonitorHarness {
 		get ghCalls() {
 			return ghCalls;
 		},
+		get detailCalls() {
+			return detailCalls;
+		},
 		setBranch: (value: string) => {
 			branch = value;
 		},
@@ -1557,6 +1943,12 @@ function setupMonitor(): MonitorHarness {
 		},
 		setList: (value: unknown[]) => {
 			list = value;
+		},
+		setDetailText: (value: string | undefined) => {
+			detailText = value;
+		},
+		setDetailFailure: (value: unknown) => {
+			detailFailure = value;
 		},
 		setTrackedRepo: (value: string | null) => {
 			trackedRepo = value;
@@ -1649,6 +2041,160 @@ test("monitor publishes preview data and retains it when refresh fails", async (
 	assert.equal(stale.pr?.preview.reviews[0]?.state, "APPROVED");
 	assert.equal(stale.pr?.preview.threads[0]?.path, "src/app.ts");
 	harness.monitor.stop();
+});
+
+test("monitor fetches check detail only for failed check runs and attaches it", async () => {
+	const failedRun = {
+		__typename: "CheckRun",
+		name: "check",
+		workflowName: "CI",
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		detailsUrl: "https://github.com/o/r/actions/runs/1/job/222",
+	};
+	const harness = setupMonitor();
+	harness.setList([{ ...monitorBase, statusCheckRollup: [failedRun] }]);
+	harness.monitor.tick();
+	await harness.flush();
+	await harness.flush();
+	await harness.flush();
+	assert.equal(harness.detailCalls, 1);
+	const attached = state(harness).pr?.statusCheckRollup[0];
+	assert.equal(attached?.failedStep, "Run checks");
+	assert.equal(attached?.annotations?.[0]?.message, "Process completed with exit code 1.");
+	assert.equal(attached?.annotationTotal, 5);
+	harness.setList([
+		{
+			...monitorBase,
+			statusCheckRollup: [{ ...failedRun, conclusion: "SUCCESS" }],
+		},
+	]);
+	harness.monitor.tick(true);
+	await harness.flush();
+	await harness.flush();
+	await harness.flush();
+	assert.equal(harness.detailCalls, 1, "green rollups must not fetch detail");
+	assert.equal(state(harness).pr?.statusCheckRollup[0]?.failedStep, undefined);
+	harness.setList([
+		{
+			...monitorBase,
+			statusCheckRollup: [
+				{ __typename: "StatusContext", context: "ci/external", state: "FAILURE" },
+			],
+		},
+	]);
+	harness.monitor.tick(true);
+	await harness.flush();
+	await harness.flush();
+	await harness.flush();
+	assert.equal(harness.detailCalls, 1, "StatusContext-only failures must not fetch detail");
+	assert.equal(state(harness).error, "");
+	harness.monitor.stop();
+});
+
+test("monitor publishes gloss-only rows when the check detail fetch fails or is malformed", async () => {
+	const harness = setupMonitor();
+	harness.setList([
+		{
+			...monitorBase,
+			statusCheckRollup: [
+				{
+					__typename: "CheckRun",
+					name: "check",
+					workflowName: "CI",
+					status: "COMPLETED",
+					conclusion: "FAILURE",
+					startedAt: "2026-09-10T12:00:00Z",
+					completedAt: "2026-09-10T12:12:00Z",
+					detailsUrl: "https://github.com/o/r/actions/runs/1/job/222",
+				},
+			],
+		},
+	]);
+	harness.setDetailFailure(new Error("detail down"));
+	harness.monitor.tick();
+	await harness.flush();
+	await harness.flush();
+	await harness.flush();
+	assert.equal(harness.detailCalls, 1);
+	assert.equal(state(harness).error, "", "detail failure must not mark the snapshot stale");
+	const degraded = state(harness).pr?.statusCheckRollup[0];
+	assert.equal(degraded?.workflowName, "CI");
+	assert.equal(degraded?.annotations, undefined);
+	assert.equal(degraded?.failedStep, undefined);
+	harness.setDetailFailure(undefined);
+	harness.setDetailText("{}");
+	harness.monitor.tick(true);
+	await harness.flush();
+	await harness.flush();
+	await harness.flush();
+	assert.equal(harness.detailCalls, 2);
+	assert.equal(state(harness).error, "");
+	assert.equal(state(harness).pr?.statusCheckRollup[0]?.annotations, undefined);
+	harness.monitor.stop();
+});
+
+test("monitor discards late check detail from a stale cycle", async () => {
+	let cwd = "/repo-a";
+	let branch = "feature";
+	const states: Snapshot[] = [];
+	const waiting: { resolve: (value: string) => void }[] = [];
+	const monitor = createMonitor({
+		directory: () => cwd,
+		publish: (value) => {
+			states.push(value);
+		},
+		execute: (async (file: string, args: string[], { cwd: callCwd }: RunOptions) => {
+			if (file === "git") {
+				return `${callCwd}\n${branch}\n`;
+			}
+			if (args.includes("graphql")) {
+				if (args.join(" ").includes("commits(last: 1)")) {
+					return new Promise<string>((resolve) => {
+						waiting.push({ resolve });
+					});
+				}
+				return monitorCounts();
+			}
+			return monitorList([
+				{
+					...monitorBase,
+					statusCheckRollup: [
+						{
+							__typename: "CheckRun",
+							name: "check",
+							status: "COMPLETED",
+							conclusion: "FAILURE",
+							detailsUrl: "https://github.com/o/r/actions/runs/1/job/222",
+						},
+					],
+				},
+			]);
+		}) as Execute,
+	});
+	const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+	monitor.tick();
+	for (let i = 0; i < 10 && waiting.length === 0; i++) {
+		await flush();
+	}
+	assert.equal(waiting.length, 1, "detail fetch should be in flight");
+	branch = "next";
+	cwd = "/repo-b";
+	monitor.tick();
+	await flush();
+	await flush();
+	const pendingDetail = waiting[0];
+	assert.ok(pendingDetail);
+	pendingDetail.resolve(detailPayload([detailNode]));
+	for (let i = 0; i < 5; i++) {
+		await flush();
+	}
+	assert.equal(
+		states.some((entry) => entry.pr?.statusCheckRollup[0]?.failedStep !== undefined),
+		false,
+		"late detail from the stale cycle must never publish",
+	);
+	monitor.stop();
 });
 
 test("monitor excludes historical, mismatched, and fork-origin PRs without counts calls", async () => {

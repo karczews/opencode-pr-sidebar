@@ -23,11 +23,14 @@ import {
 	ageOf,
 	CHECK_STATUS_LABELS,
 	CHECK_STATUSES,
+	type CheckAnnotation,
 	type CheckEntry,
 	type CheckStatus,
+	checkFailureGloss,
 	checkLinkOf,
 	checkNameOf,
 	checkOutcomeOf,
+	checkStatusOf,
 	checksByStatus,
 	checksLineOf,
 	clean,
@@ -289,19 +292,43 @@ function CommentPreviewDialog(props: {
 	);
 }
 
+function annotationLine(annotation: CheckAnnotation): string {
+	const head = [annotation.level, annotation.path].filter(Boolean).join(" · ");
+	const body = [annotation.title, annotation.message].filter(Boolean).join(" — ");
+	if (head && body) {
+		return `${head} — ${body}`;
+	}
+	return head || body;
+}
+
 function CheckRow(props: {
 	check: CheckEntry;
 	theme: ResolvedTheme;
 	onOpenCheck: (url: string) => void;
 }) {
 	const target = checkLinkOf(props.check);
-	const outcome = () => checkOutcomeOf(props.check);
+	const outcome = checkOutcomeOf(props.check);
+	const failed = checkStatusOf(props.check) === "failed";
+	const gloss = failed ? checkFailureGloss(props.check) : undefined;
+	const annotations = failed ? (props.check.annotations ?? []) : [];
+	const moreAnnotations = failed
+		? Math.max(0, (props.check.annotationTotal ?? annotations.length) - annotations.length)
+		: 0;
+	const failedStep = failed ? props.check.failedStep : undefined;
 	return (
 		<box flexDirection="column" flexShrink={0} paddingBottom={1}>
 			<box flexDirection="row" flexWrap="wrap" gap={1}>
 				<text fg={props.theme.text.base}>{checkNameOf(props.check)}</text>
-				{outcome() ? <text fg={props.theme.text.muted}>{outcome()}</text> : null}
+				{outcome ? <text fg={props.theme.text.muted}>{outcome}</text> : null}
 			</box>
+			{gloss ? <text fg={props.theme.text.muted}>{gloss}</text> : null}
+			{annotations.map((annotation) => (
+				<text fg={props.theme.text.muted}>{annotationLine(annotation)}</text>
+			))}
+			{moreAnnotations > 0 ? (
+				<text fg={props.theme.text.muted}>+{moreAnnotations} more annotations</text>
+			) : null}
+			{failedStep ? <text fg={props.theme.text.muted}>Step failed: {failedStep}</text> : null}
 			{target ? (
 				<box flexDirection="row" flexWrap="wrap">
 					{/* Terminals vary on OSC-8 following, so left-click opens like the PR number. */}

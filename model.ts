@@ -9,6 +9,29 @@ export type CheckEntry = {
 	conclusion?: string | null;
 	detailsUrl?: string;
 	targetUrl?: string;
+	workflowName?: string;
+	startedAt?: string;
+	completedAt?: string;
+	annotations?: CheckAnnotation[];
+	annotationTotal?: number;
+	failedStep?: string;
+};
+
+export type CheckAnnotationLevel = "FAILURE" | "WARNING" | "NOTICE" | "NEUTRAL";
+
+export type CheckAnnotation = {
+	level: CheckAnnotationLevel;
+	title?: string;
+	message: string;
+	path?: string;
+};
+
+export type CheckDetail = {
+	detailsUrl?: string;
+	databaseId?: number;
+	annotations: CheckAnnotation[];
+	annotationTotal: number;
+	failedStep?: string;
 };
 
 // gh enum fields, with the fallbacks parsePRView normalizes unknowns to.
@@ -359,6 +382,12 @@ export async function fetchActivePR(
 	);
 }
 
+export const DETAIL_CONTEXT_LIMIT = 100;
+export const DETAIL_ANNOTATION_LIMIT = 3;
+export const DETAIL_STEP_LIMIT = 20;
+
+const DETAIL_MESSAGE_LIMIT = 300;
+
 export const COMMENT_PAGE_SIZE = 100;
 export const REVIEW_PAGE_SIZE = 100;
 export const THREAD_PAGE_SIZE = 100;
@@ -463,6 +492,205 @@ export async function fetchCounts(
 			signal,
 			execute,
 		);
+	}
+}
+
+export function checkDetailsQuery(ref: PRRef): string {
+	if (!Number.isInteger(ref.number) || ref.number < 1) {
+		throw new Error("Invalid PR number");
+	}
+	return `query {
+		repository(owner: ${JSON.stringify(ref.owner)}, name: ${JSON.stringify(ref.repo)}) {
+			pullRequest(number: ${ref.number}) {
+				commits(last: 1) {
+					nodes {
+						commit {
+							statusCheckRollup {
+								contexts(first: ${DETAIL_CONTEXT_LIMIT}) {
+									nodes {
+										__typename
+										... on CheckRun {
+											databaseId
+											detailsUrl
+											annotations(first: ${DETAIL_ANNOTATION_LIMIT}) {
+												totalCount
+												nodes { annotationLevel title message path }
+											}
+											steps(first: ${DETAIL_STEP_LIMIT}) {
+												nodes { name conclusion number }
+											}
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}`;
+}
+
+const CHECK_ANNOTATION_LEVELS: CheckAnnotationLevel[] = ["FAILURE", "WARNING", "NOTICE", "NEUTRAL"];
+
+function cleanDetailText(value: unknown): string {
+	return typeof value === "string" ? clean(cleanBody(value)) : "";
+}
+
+function parseCheckAnnotation(entry: unknown): CheckAnnotation | undefined {
+	if (!isRecord(entry)) {
+		return undefined;
+	}
+	const message = cleanDetailText(entry.message).slice(0, DETAIL_MESSAGE_LIMIT);
+	if (!message) {
+		return undefined;
+	}
+	const level = CHECK_ANNOTATION_LEVELS.includes(entry.annotationLevel as CheckAnnotationLevel)
+		? (entry.annotationLevel as CheckAnnotationLevel)
+		: "FAILURE";
+	const annotation: CheckAnnotation = { level, message };
+	const title = cleanDetailText(entry.title);
+	if (title) {
+		annotation.title = title;
+	}
+	const path = typeof entry.path === "string" ? clean(entry.path) : "";
+	if (path) {
+		annotation.path = path;
+	}
+	return annotation;
+}
+
+function parseCheckAnnotations(value: unknown): { annotations: CheckAnnotation[]; total: number } {
+	if (!isRecord(value) || !Array.isArray(value.nodes)) {
+		return { annotations: [], total: 0 };
+	}
+	const annotations = value.nodes
+		.map((entry) => parseCheckAnnotation(entry))
+		.filter((entry): entry is CheckAnnotation => entry !== undefined)
+		.slice(0, DETAIL_ANNOTATION_LIMIT);
+	const total =
+		typeof value.totalCount === "number" &&
+		Number.isInteger(value.totalCount) &&
+		value.totalCount >= 0
+			? value.totalCount
+			: annotations.length;
+	return { annotations, total };
+}
+
+function failedStepCandidate(entry: unknown): { name: string; number?: number } | undefined {
+	if (!isRecord(entry) || entry.conclusion !== "FAILURE") {
+		return undefined;
+	}
+	const name = cleanDetailText(entry.name);
+	if (!name) {
+		return undefined;
+	}
+	const number =
+		typeof entry.number === "number" && Number.isInteger(entry.number) ? entry.number : undefined;
+	return { name, number };
+}
+
+function parseFailedStep(value: unknown): string | undefined {
+	if (!isRecord(value) || !Array.isArray(value.nodes)) {
+		return undefined;
+	}
+	let best: { name: string; number?: number } | undefined;
+	for (const entry of value.nodes) {
+		const candidate = failedStepCandidate(entry);
+		if (!candidate) {
+			continue;
+		}
+		if (
+			!best ||
+			(candidate.number !== undefined &&
+				(best.number === undefined || candidate.number < best.number))
+		) {
+			best = candidate;
+		}
+	}
+	return best?.name;
+}
+
+function parseDetailDatabaseId(value: unknown): number | undefined {
+	if (typeof value === "number" && Number.isInteger(value) && value > 0) {
+		return value;
+	}
+	if (typeof value === "string" && /^\d+$/.test(value)) {
+		const parsed = Number(value);
+		return parsed > 0 ? parsed : undefined;
+	}
+	return undefined;
+}
+
+export function parseCheckDetails(text: string): CheckDetail[] {
+	let data: unknown;
+	try {
+		data = JSON.parse(text);
+	} catch {
+		throw new Error("Invalid check details response: not JSON");
+	}
+	const root = asRecord(data, "Invalid check details response");
+	const payload = asRecord(root.data, "Invalid check details response: data");
+	const repository = asRecord(payload.repository, "Invalid check details response: repository");
+	const pr = asRecord(repository.pullRequest, "Invalid check details response: pullRequest");
+	const commits = asRecord(pr.commits, "Invalid check details response: commits");
+	if (!Array.isArray(commits.nodes)) {
+		throw new Error("Invalid check details response: commits nodes");
+	}
+	if (commits.nodes.length === 0) {
+		return [];
+	}
+	const firstCommit = asRecord(commits.nodes[0], "Invalid check details response: commit");
+	const commit = asRecord(firstCommit.commit, "Invalid check details response: commit");
+	const rollup = asRecord(commit.statusCheckRollup, "Invalid check details response: rollup");
+	const contexts = asRecord(rollup.contexts, "Invalid check details response: contexts");
+	if (!Array.isArray(contexts.nodes)) {
+		throw new Error("Invalid check details response: contexts nodes");
+	}
+	return contexts.nodes
+		.map((entry) => parseDetailNode(entry))
+		.filter((entry): entry is CheckDetail => entry !== undefined);
+}
+
+function parseDetailNode(entry: unknown): CheckDetail | undefined {
+	if (!isRecord(entry) || entry.__typename !== "CheckRun") {
+		return undefined;
+	}
+	const { annotations, total } = parseCheckAnnotations(entry.annotations);
+	const detail: CheckDetail = {
+		annotations,
+		annotationTotal: total,
+	};
+	const detailsUrl = typeof entry.detailsUrl === "string" ? entry.detailsUrl.trim() : "";
+	if (detailsUrl) {
+		detail.detailsUrl = detailsUrl;
+	}
+	const databaseId = parseDetailDatabaseId(entry.databaseId);
+	if (databaseId !== undefined) {
+		detail.databaseId = databaseId;
+	}
+	const failedStep = parseFailedStep(entry.steps);
+	if (failedStep) {
+		detail.failedStep = failedStep;
+	}
+	return detail;
+}
+
+export async function fetchCheckDetails(
+	ref: PRRef,
+	directory: string,
+	signal: AbortSignal,
+	execute: Execute = run,
+): Promise<CheckDetail[]> {
+	try {
+		const text = await execute("gh", ["api", "graphql", "-f", `query=${checkDetailsQuery(ref)}`], {
+			cwd: directory,
+			signal,
+			maxBuffer: COMMENT_DATA_MAX_BUFFER_BYTES,
+		});
+		return parseCheckDetails(text);
+	} catch {
+		return [];
 	}
 }
 
@@ -584,6 +812,9 @@ function parsePRData(data: unknown): BasePullRequest {
 				conclusion: optionalString(entry.conclusion),
 				detailsUrl: optionalString(entry.detailsUrl),
 				targetUrl: optionalString(entry.targetUrl),
+				workflowName: optionalString(entry.workflowName),
+				startedAt: optionalString(entry.startedAt),
+				completedAt: optionalString(entry.completedAt),
 			});
 		}
 	}
@@ -1098,6 +1329,63 @@ export function checkOutcomeOf(check: CheckEntry): string {
 	return tokens.join(" · ");
 }
 
+export function checkDurationOf(check: CheckEntry): string | undefined {
+	if (!check.startedAt || !check.completedAt) {
+		return undefined;
+	}
+	const start = Date.parse(check.startedAt);
+	const end = Date.parse(check.completedAt);
+	if (Number.isNaN(start) || Number.isNaN(end)) {
+		return undefined;
+	}
+	const seconds = Math.floor((end - start) / 1000);
+	if (seconds < 0) {
+		return undefined;
+	}
+	if (seconds < 60) {
+		return `${seconds}s`;
+	}
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) {
+		return `${minutes}m`;
+	}
+	const hours = Math.floor(minutes / 60);
+	const rest = minutes % 60;
+	return rest > 0 ? `${hours}h ${rest}m` : `${hours}h`;
+}
+
+const FAILURE_GLOSS_WORDS: Record<string, string> = {
+	FAILURE: "failed",
+	ERROR: "error",
+	CANCELLED: "cancelled",
+	TIMED_OUT: "timed out",
+	ACTION_REQUIRED: "action required",
+	STARTUP_FAILURE: "startup failure",
+	STALE: "stale",
+};
+
+export function checkFailureGloss(check: CheckEntry): string | undefined {
+	if (checkStatusOf(check) !== "failed") {
+		return undefined;
+	}
+	const token = check.__typename === "StatusContext" ? check.state : check.conclusion;
+	const duration = checkDurationOf(check);
+	const parts: string[] = [];
+	const workflow = clean(check.workflowName ?? "");
+	if (workflow) {
+		parts.push(workflow);
+	}
+	if (token === "TIMED_OUT" && duration) {
+		parts.push(`timed out after ${duration}`);
+	} else {
+		parts.push((token && FAILURE_GLOSS_WORDS[token]) || "failed");
+		if (duration) {
+			parts.push(duration);
+		}
+	}
+	return parts.join(" · ");
+}
+
 export function checkLinkOf(check: CheckEntry): string | undefined {
 	for (const raw of [check.targetUrl, check.detailsUrl]) {
 		if (!raw) {
@@ -1120,6 +1408,38 @@ export function checkLinkOf(check: CheckEntry): string | undefined {
 		}
 	}
 	return undefined;
+}
+
+function hasFailedCheckRun(rollup: CheckEntry[]): boolean {
+	return rollup.some(
+		(check) => checkStatusOf(check) === "failed" && check.__typename !== "StatusContext",
+	);
+}
+
+export function attachCheckDetails(rollup: CheckEntry[], details: CheckDetail[]): CheckEntry[] {
+	return rollup.map((check) => {
+		if (checkStatusOf(check) !== "failed" || check.__typename === "StatusContext") {
+			return check;
+		}
+		const url = check.detailsUrl?.trim();
+		let detail = url ? details.find((entry) => entry.detailsUrl === url) : undefined;
+		if (!detail && url) {
+			const job = /\/job\/(\d+)(?:[/?#]|$)/.exec(url);
+			if (job?.[1]) {
+				const jobId = Number(job[1]);
+				detail = details.find((entry) => entry.databaseId === jobId);
+			}
+		}
+		if (!detail) {
+			return check;
+		}
+		return {
+			...check,
+			annotations: detail.annotations,
+			annotationTotal: detail.annotationTotal,
+			failedStep: detail.failedStep,
+		};
+	});
 }
 
 export function checksLineOf(counts: CheckCounts): string {
@@ -1413,6 +1733,25 @@ export function createMonitor({
 		}
 	};
 
+	const loadCountsAndDetails = async (input: {
+		parsed: BasePullRequest;
+		ref: PRRef;
+		cwd: string;
+		abort: AbortController;
+		expected: number;
+	}): Promise<{ counts: ParsedCounts; details: CheckDetail[] } | undefined> => {
+		const { parsed, ref, cwd, abort, expected } = input;
+		const countsText = await fetchCounts(ref, cwd, abort.signal, execute);
+		if (isStale(expected, cwd, abort.signal)) {
+			return undefined;
+		}
+		const counts = parseCounts(countsText);
+		const details = hasFailedCheckRun(parsed.statusCheckRollup)
+			? await fetchCheckDetails(ref, cwd, abort.signal, execute)
+			: [];
+		return isStale(expected, cwd, abort.signal) ? undefined : { counts, details };
+	};
+
 	const fetchAndPublish = async (cwd: string, repo: Repo): Promise<void> => {
 		const expected = version;
 		const abort = new AbortController();
@@ -1432,12 +1771,25 @@ export function createMonitor({
 				emit({ pr: null, error: "", fetchedAt: now() });
 				return;
 			}
-			const countsText = await fetchCounts(splitPRUrl(parsed.url), cwd, abort.signal, execute);
-			if (isStale(expected, cwd, abort.signal)) {
+			const loaded = await loadCountsAndDetails({
+				parsed,
+				ref: splitPRUrl(parsed.url),
+				cwd,
+				abort,
+				expected,
+			});
+			if (!loaded) {
 				return;
 			}
-			const counts = parseCounts(countsText);
-			emit({ pr: { ...parsed, ...counts }, error: "", fetchedAt: now() });
+			emit({
+				pr: {
+					...parsed,
+					...loaded.counts,
+					statusCheckRollup: attachCheckDetails(parsed.statusCheckRollup, loaded.details),
+				},
+				error: "",
+				fetchedAt: now(),
+			});
 		} catch (error) {
 			publishError(expected, cwd, abort.signal, error);
 		} finally {
