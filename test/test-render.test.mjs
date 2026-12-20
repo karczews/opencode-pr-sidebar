@@ -987,6 +987,8 @@ test("unresolved count opens an unresolved-only preview dialog", async () => {
 			);
 			for (const expected of [
 				"Unresolved review threads",
+				"PR #42 Example smoke PR",
+				"Checked",
 				"src/login.ts",
 				"@dave",
 				"2026-12-19 12:00 UTC",
@@ -1033,6 +1035,8 @@ test("total count opens an all-comments preview dialog", async () => {
 			);
 			for (const expected of [
 				"All comments",
+				"PR #42 Example smoke PR",
+				"Checked",
 				"General comments",
 				"@alice",
 				"2026-12-19 10:00 UTC",
@@ -1128,6 +1132,12 @@ test("comment counts wrap at narrow sidebar widths", async () => {
 	await runCase({}, async (setup) => {
 		await pollFor(setup, (text) => text.includes("Example smoke PR"));
 		setup.resize(24, 40);
+		await setup.flush();
+		const resized = await capture(setup);
+		assert.ok(
+			resized.split("\n").every((line) => line.length <= 24),
+			"captured frame must be 24 columns before asserting wrapped counts",
+		);
 		const frame = await pollFor(
 			setup,
 			(text) => text.includes("1 unresolved") && text.includes("5 total comments"),
@@ -1213,6 +1223,36 @@ test("comment preview Escape and close dismiss without changing the sidebar", as
 			assert.equal(harness.dialog.clears, clearsBefore + 1);
 			assert.equal(harness.selectionClears, selectionsBefore + 1);
 			assert.equal(await capture(setup), baseline, "sidebar unchanged after close");
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("comment preview shows snapshot identity and stale warning", async () => {
+	await runCase({}, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		writeFileSync(join(dir, "fail-now"), "1\n");
+		const refresh = findButton(setup.captureSpans(), "Refresh");
+		assert.ok(refresh, "Refresh button must be visible");
+		await setup.mockMouse.click(refresh.x, refresh.y, 0);
+		await pollFor(setup, (text) => text.includes("STALE"));
+		const at = findTextExact(setup.captureSpans(), "1 unresolved");
+		assert.ok(at, "unresolved count must be visible while stale");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const harness = setup.__harness;
+		const dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("STALE: PR refresh failed"));
+			for (const expected of [
+				"Unresolved review threads",
+				"PR #42 Example smoke PR",
+				"Checked",
+				"STALE: PR refresh failed",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
 		} finally {
 			await dialogSetup.dispose();
 		}

@@ -682,6 +682,13 @@ test("commentPreviewMarkdown renders explicit empty messages", () => {
 		totals: { comments: 1, reviews: 2, threads: 1 },
 	};
 	assert.equal(commentPreviewMarkdown(resolvedOnly, "unresolved"), "No unresolved review threads.");
+	const cappedResolved: CommentPreview = {
+		...resolvedOnly,
+		totals: { comments: 1, reviews: 2, threads: 120 },
+	};
+	const qualified = commentPreviewMarkdown(cappedResolved, "unresolved");
+	assert.ok(qualified.includes("No unresolved review threads in the fetched thread page."));
+	assert.ok(qualified.includes("_Showing first 1 of 120 review threads._"));
 });
 
 test("commentPreviewMarkdown sanitizes bodies and formats timestamps", () => {
@@ -735,6 +742,19 @@ test("commentPreviewMarkdown closes unclosed code fences before later entries", 
 		"all",
 	);
 	assert.equal((closed.match(/```/g) ?? []).length, 2, "closed fences are unchanged");
+});
+
+test("commentPreviewMarkdown preserves balanced fences inside list items", () => {
+	const body = "- ```\n  code\n  ```";
+	const preview: CommentPreview = {
+		comments: [{ author: "a", createdAt: "2026-12-19T10:00:00Z", body }],
+		reviews: [],
+		threads: [],
+		totals: { comments: 1, reviews: 0, threads: 0 },
+	};
+	const all = commentPreviewMarkdown(preview, "all");
+	assert.ok(all.includes(body));
+	assert.equal((all.match(/```/g) ?? []).length, 2);
 });
 
 test("unresolvedCountLabel marks capped review-thread pages as a lower bound", () => {

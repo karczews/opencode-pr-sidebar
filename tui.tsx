@@ -152,6 +152,8 @@ function updateMarkdownCode(renderable: Renderable, syntaxStyle: SyntaxStyle): v
 function CommentPreviewDialog(props: {
 	context: Plugin.Context;
 	title: string;
+	meta: string;
+	stale: boolean;
 	content: string;
 	theme: () => ResolvedTheme;
 }) {
@@ -191,24 +193,29 @@ function CommentPreviewDialog(props: {
 			paddingBottom={1}
 			backgroundColor={background()}
 		>
-			<box flexDirection="row" flexShrink={0} paddingBottom={1}>
-				<text flexGrow={1} fg={theme().text.base}>
-					<b>{props.title}</b>
-				</text>
-				<box
-					flexShrink={0}
-					onMouseUp={(event) => {
-						if (event.button !== 0) {
-							return;
-						}
-						event.stopPropagation();
-						close();
-					}}
-				>
-					<text fg={theme().markdown.link}>
-						<u>Close (esc)</u>
+			<box flexDirection="column" flexShrink={0} paddingBottom={1}>
+				<box flexDirection="row">
+					<text flexGrow={1} fg={theme().text.base}>
+						<b>{props.title}</b>
 					</text>
+					<box
+						flexShrink={0}
+						onMouseUp={(event) => {
+							if (event.button !== 0) {
+								return;
+							}
+							event.stopPropagation();
+							close();
+						}}
+					>
+						<text fg={theme().markdown.link}>
+							<u>Close (esc)</u>
+						</text>
+					</box>
 				</box>
+				<text fg={props.stale ? theme().text.feedback.warning.base : theme().text.muted}>
+					{props.meta}
+				</text>
 			</box>
 			<scrollbox
 				ref={(scrollbox) => {
@@ -395,12 +402,18 @@ export default Plugin.define({
 			if (!value) {
 				return;
 			}
+			const snapshot = state();
 			const content = commentPreviewMarkdown(value.preview, mode);
+			const freshness = `PR #${value.number} ${clean(value.title)} · Checked ${ageOf(snapshot.fetchedAt, snapshot.now)}`;
+			const stale = snapshot.error !== "";
+			const meta = stale ? `${freshness} · STALE: ${snapshot.error}` : freshness;
 			context.renderer.clearSelection();
 			context.ui.dialog.show(() => (
 				<CommentPreviewDialog
 					context={context}
 					title={PREVIEW_TITLES[mode]}
+					meta={meta}
+					stale={stale}
 					content={content}
 					theme={theme}
 				/>
