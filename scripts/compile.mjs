@@ -11,6 +11,7 @@ const dist = join(root, "dist");
 // packages would create a second reactive graph. Import the host's virtual
 // runtime modules instead.
 const runtimeModules = new Map([
+	["@opentui/core", "opentui:runtime-module:%40opentui%2Fcore"],
 	["@opentui/solid", "opentui:runtime-module:%40opentui%2Fsolid"],
 	["solid-js", "opentui:runtime-module:solid-js"],
 	["@opencode/plugin/tui", "opentui:runtime-module:%40opencode%2Fplugin%2Ftui"],

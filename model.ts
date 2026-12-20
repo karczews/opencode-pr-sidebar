@@ -28,6 +28,36 @@ export type MergeStateStatus = (typeof MERGE_STATE_STATUSES)[number];
 const MERGEABLE_STATES = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;
 export type Mergeable = (typeof MERGEABLE_STATES)[number];
 
+export type PreviewComment = {
+	author: string;
+	createdAt: string;
+	body: string;
+};
+
+export type PreviewReview = PreviewComment & {
+	state: string;
+};
+
+export type PreviewThread = {
+	path: string;
+	isResolved: boolean;
+	comments: PreviewComment[];
+	totalComments: number;
+};
+
+export type CommentPreview = {
+	comments: PreviewComment[];
+	reviews: PreviewReview[];
+	threads: PreviewThread[];
+	totals: {
+		comments: number;
+		reviews: number;
+		threads: number;
+	};
+};
+
+export type PreviewMode = "unresolved" | "all";
+
 export type PullRequest = {
 	number: number;
 	url: string;
@@ -46,7 +76,10 @@ export type PullRequest = {
 	statusCheckRollup: CheckEntry[];
 	unresolvedThreads: number;
 	totalComments: number;
+	preview: CommentPreview;
 };
+
+type BasePullRequest = Omit<PullRequest, "unresolvedThreads" | "totalComments" | "preview">;
 
 export type FetchErrorKind =
 	| "absent"
@@ -96,6 +129,7 @@ export type RunOptions = {
 
 const DEFAULT_MAX_BUFFER_BYTES = 2 * 1024 * 1024;
 const PR_LIST_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
+const COMMENT_DATA_MAX_BUFFER_BYTES = 32 * 1024 * 1024;
 
 export function run(
 	file: string,
@@ -323,19 +357,90 @@ export async function fetchActivePR(
 	);
 }
 
-export function countsQuery(ref: PRRef): string {
+export const COMMENT_PAGE_SIZE = 100;
+export const REVIEW_PAGE_SIZE = 100;
+export const THREAD_PAGE_SIZE = 100;
+export const THREAD_COMMENT_PAGE_SIZE = 50;
+
+type CountsQueryPages = {
+	comments: number;
+	reviews: number;
+	threads: number;
+	threadComments: number;
+};
+
+const FULL_COUNT_PAGES: CountsQueryPages = {
+	comments: COMMENT_PAGE_SIZE,
+	reviews: REVIEW_PAGE_SIZE,
+	threads: THREAD_PAGE_SIZE,
+	threadComments: THREAD_COMMENT_PAGE_SIZE,
+};
+
+// When bodies push the full response past the output buffer, retry with at
+// most 102 bodies while keeping thread resolution data for the first page.
+const FALLBACK_COUNT_PAGES: CountsQueryPages = {
+	...FULL_COUNT_PAGES,
+	comments: 1,
+	reviews: 1,
+	threadComments: 1,
+};
+
+function countsQueryWithPages(ref: PRRef, pages: CountsQueryPages): string {
 	if (!Number.isInteger(ref.number) || ref.number < 1) {
 		throw new Error("Invalid PR number");
 	}
 	return `query {
 		repository(owner: ${JSON.stringify(ref.owner)}, name: ${JSON.stringify(ref.repo)}) {
 			pullRequest(number: ${ref.number}) {
-				comments(first: 1) { totalCount }
-				reviews(first: 1) { totalCount }
-				reviewThreads(first: 100) { totalCount nodes { isResolved } }
+				comments(first: ${pages.comments}) {
+					totalCount
+					nodes { author { login } createdAt body }
+				}
+				reviews(first: ${pages.reviews}) {
+					totalCount
+					nodes { author { login } state createdAt body }
+				}
+				reviewThreads(first: ${pages.threads}) {
+					totalCount
+					nodes {
+						isResolved
+						path
+						comments(first: ${pages.threadComments}) {
+							totalCount
+							nodes { author { login } createdAt body }
+						}
+					}
+				}
 			}
 		}
 	}`;
+}
+
+export function countsQuery(ref: PRRef): string {
+	return countsQueryWithPages(ref, FULL_COUNT_PAGES);
+}
+
+function isOutputOverflow(error: unknown): boolean {
+	if (!isRecord(error)) {
+		return false;
+	}
+	return (
+		error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
+		/maxBuffer length exceeded/i.test(String(error.message ?? ""))
+	);
+}
+
+async function executeCountsQuery(
+	query: string,
+	directory: string,
+	signal: AbortSignal,
+	execute: Execute,
+): Promise<string> {
+	return execute("gh", ["api", "graphql", "-f", `query=${query}`], {
+		cwd: directory,
+		signal,
+		maxBuffer: COMMENT_DATA_MAX_BUFFER_BYTES,
+	});
 }
 
 export async function fetchCounts(
@@ -344,10 +449,19 @@ export async function fetchCounts(
 	signal: AbortSignal,
 	execute: Execute = run,
 ): Promise<string> {
-	return execute("gh", ["api", "graphql", "-f", `query=${countsQuery(ref)}`], {
-		cwd: directory,
-		signal,
-	});
+	try {
+		return await executeCountsQuery(countsQuery(ref), directory, signal, execute);
+	} catch (error) {
+		if (signal.aborted || !isOutputOverflow(error)) {
+			throw error;
+		}
+		return executeCountsQuery(
+			countsQueryWithPages(ref, FALLBACK_COUNT_PAGES),
+			directory,
+			signal,
+			execute,
+		);
+	}
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -383,6 +497,20 @@ export function clean(value: unknown): string {
 			// biome-ignore lint/suspicious/noControlCharactersInRegex: strip terminal controls and bidi overrides from host-provided text.
 			.replace(/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, " ")
 			.replace(/\s+/g, " ")
+			.trim()
+	);
+}
+
+export function cleanBody(value: unknown): string {
+	return (
+		String(value ?? "")
+			.replace(/\r\n?/g, "\n")
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: strip OSC escape sequences from untrusted comment bodies.
+			.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?/g, "")
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: strip CSI and short escape sequences from untrusted comment bodies.
+			.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|[@-_])/g, "")
+			// biome-ignore lint/suspicious/noControlCharactersInRegex: strip remaining terminal controls and bidi overrides while keeping tabs and newlines.
+			.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, "")
 			.trim()
 	);
 }
@@ -423,7 +551,7 @@ function asPositiveInt(value: unknown, label: string): number {
 	return value;
 }
 
-function parsePRData(data: unknown): Omit<PullRequest, "unresolvedThreads" | "totalComments"> {
+function parsePRData(data: unknown): BasePullRequest {
 	if (!isRecord(data)) {
 		throw new Error("Invalid PR response");
 	}
@@ -474,9 +602,7 @@ function parsePRData(data: unknown): Omit<PullRequest, "unresolvedThreads" | "to
 	};
 }
 
-export function parsePRView(
-	text: string,
-): Omit<PullRequest, "unresolvedThreads" | "totalComments"> {
+export function parsePRView(text: string): BasePullRequest {
 	let data: unknown;
 	try {
 		data = JSON.parse(text);
@@ -531,7 +657,7 @@ export function parsePRList(
 	text: string,
 	branch: string,
 	trackedHeadRepository: TrackedRepository = { status: "none" },
-): Omit<PullRequest, "unresolvedThreads" | "totalComments"> | null {
+): BasePullRequest | null {
 	let data: unknown;
 	try {
 		data = JSON.parse(text);
@@ -550,10 +676,70 @@ export function parsePRList(
 	return null;
 }
 
-export function parseCounts(text: string): {
+type ParsedCounts = {
 	unresolvedThreads: number;
 	totalComments: number;
-} {
+	preview: CommentPreview;
+};
+
+function parseAuthor(value: unknown): string {
+	if (value === null || value === undefined) {
+		return "unknown";
+	}
+	const author = asRecord(value, "Invalid counts response: author");
+	if (author.login === null || author.login === undefined) {
+		return "unknown";
+	}
+	const login = clean(asString(author, "login"));
+	return login || "unknown";
+}
+
+function parseCommentNode(value: unknown, label: string): PreviewComment {
+	const node = asRecord(value, `Invalid counts response: ${label}`);
+	return {
+		author: parseAuthor(node.author),
+		createdAt: clean(asString(node, "createdAt")),
+		body: cleanBody(asString(node, "body")),
+	};
+}
+
+function parseReviewNode(value: unknown): PreviewReview {
+	const node = asRecord(value, "Invalid counts response: review");
+	return {
+		author: parseAuthor(node.author),
+		state: clean(asString(node, "state")),
+		createdAt: clean(asString(node, "createdAt")),
+		body: cleanBody(asString(node, "body")),
+	};
+}
+
+function parseConnection(value: unknown, label: string): { totalCount: number; nodes: unknown[] } {
+	const section = asRecord(value, `Invalid counts response: ${label}`);
+	const totalCount = asNonNegativeInt(section.totalCount, `${label}.totalCount`);
+	if (!Array.isArray(section.nodes)) {
+		throw new Error(`Invalid counts response: ${label} nodes`);
+	}
+	return { totalCount, nodes: section.nodes };
+}
+
+function parseThreadNode(value: unknown): PreviewThread {
+	const node = asRecord(value, "Invalid counts response: review thread");
+	if (typeof node.isResolved !== "boolean") {
+		throw new Error("Invalid counts response: review thread isResolved");
+	}
+	const path = clean(asString(node, "path"));
+	const comments = parseConnection(node.comments, "review thread comments");
+	return {
+		path,
+		isResolved: node.isResolved,
+		comments: comments.nodes.map((entry, index) =>
+			parseCommentNode(entry, `review thread comment ${index}`),
+		),
+		totalComments: comments.totalCount,
+	};
+}
+
+export function parseCounts(text: string): ParsedCounts {
 	let data: unknown;
 	try {
 		data = JSON.parse(text);
@@ -564,28 +750,230 @@ export function parseCounts(text: string): {
 	const payload = asRecord(root.data, "Invalid counts response: data");
 	const repository = asRecord(payload.repository, "Invalid counts response: repository");
 	const pr = asRecord(repository.pullRequest, "Invalid counts response: pullRequest");
-	const totalOf = (key: string): number => {
-		const section = asRecord(pr[key], `Invalid counts response: ${key}`);
-		return asNonNegativeInt(section.totalCount, key);
-	};
-	const comments = totalOf("comments");
-	const reviews = totalOf("reviews");
-	const threadsSection = asRecord(pr.reviewThreads, "Invalid counts response: reviewThreads");
-	const threads = asNonNegativeInt(threadsSection.totalCount, "reviewThreads");
-	if (!Array.isArray(threadsSection.nodes)) {
-		throw new Error("Invalid counts response: reviewThreads nodes");
-	}
+	const comments = parseConnection(pr.comments, "comments");
+	const reviews = parseConnection(pr.reviews, "reviews");
+	const threads = parseConnection(pr.reviewThreads, "reviewThreads");
+	const parsedThreads = threads.nodes.map((entry) => parseThreadNode(entry));
 	// Lower bound over the first page when totalCount exceeds the fetched nodes.
-	let unresolved = 0;
-	for (const node of threadsSection.nodes) {
-		if (isRecord(node) && node.isResolved === false) {
-			unresolved++;
-		}
-	}
+	const unresolved = parsedThreads.filter((thread) => !thread.isResolved).length;
 	return {
 		unresolvedThreads: unresolved,
-		totalComments: comments + reviews + threads,
+		totalComments: comments.totalCount + reviews.totalCount + threads.totalCount,
+		preview: {
+			comments: comments.nodes.map((entry, index) => parseCommentNode(entry, `comment ${index}`)),
+			reviews: reviews.nodes.map((entry) => parseReviewNode(entry)),
+			threads: parsedThreads,
+			totals: {
+				comments: comments.totalCount,
+				reviews: reviews.totalCount,
+				threads: threads.totalCount,
+			},
+		},
 	};
+}
+
+function inlineCode(value: string): string {
+	const cleaned = clean(value);
+	const runs = cleaned.match(/`+/g) ?? [];
+	const longest = runs.reduce((max, run) => Math.max(max, run.length), 0);
+	const fence = "`".repeat(longest + 1);
+	return longest > 0 ? `${fence} ${cleaned} ${fence}` : `${fence}${cleaned}${fence}`;
+}
+
+export function formatPreviewTimestamp(value: string): string {
+	const cleaned = clean(value);
+	const date = new Date(cleaned);
+	if (!cleaned || Number.isNaN(date.getTime())) {
+		return cleaned || "unknown";
+	}
+	const pad = (part: number) => String(part).padStart(2, "0");
+	const year = date.getUTCFullYear();
+	const month = pad(date.getUTCMonth() + 1);
+	const day = pad(date.getUTCDate());
+	const hours = pad(date.getUTCHours());
+	const minutes = pad(date.getUTCMinutes());
+	return `${year}-${month}-${day} ${hours}:${minutes} UTC`;
+}
+
+type FenceContext = { quotes: number; lists: number };
+type OpenFence = { char: string; length: number; context: FenceContext };
+
+function parseFencePrefix(line: string): { context: FenceContext; remainder: string } {
+	let value = line;
+	let quotes = 0;
+	let lists = 0;
+	for (;;) {
+		const quote = /^[ \t]*>[ \t]?/.exec(value);
+		if (quote) {
+			quotes++;
+			value = value.slice(quote[0].length);
+			continue;
+		}
+		const list = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/.exec(value);
+		if (list) {
+			lists++;
+			value = value.slice(list[0].length);
+			continue;
+		}
+		return { context: { quotes, lists }, remainder: value };
+	}
+}
+
+function openFenceOn(line: string): OpenFence | undefined {
+	const { context, remainder } = parseFencePrefix(line);
+	const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(remainder);
+	const marker = match?.[1];
+	const char = marker?.[0];
+	if (!marker || !char) {
+		return undefined;
+	}
+	if (char === "`" && (match?.[2] ?? "").includes("`")) {
+		return undefined;
+	}
+	return { char, length: marker.length, context };
+}
+
+function closesFence(line: string, fence: OpenFence): boolean {
+	const { context, remainder } = parseFencePrefix(line);
+	if (context.quotes !== fence.context.quotes) {
+		return false;
+	}
+	if (context.lists !== fence.context.lists && !(context.lists === 0 && fence.context.lists > 0)) {
+		return false;
+	}
+	const stripped = remainder.replace(/^ {0,3}/, "").trimEnd();
+	return stripped.length >= fence.length && [...stripped].every((part) => part === fence.char);
+}
+
+function closeUnclosedFences(body: string): string {
+	let open: OpenFence | undefined;
+	for (const line of body.split("\n")) {
+		if (!open) {
+			open = openFenceOn(line);
+			continue;
+		}
+		if (closesFence(line, open)) {
+			open = undefined;
+		}
+	}
+	if (!open) {
+		return body;
+	}
+	return `${body}\n${open.char.repeat(open.length)}`;
+}
+
+function bodyOrPlaceholder(value: string, placeholder: string): string {
+	const body = cleanBody(value);
+	if (!body) {
+		return placeholder;
+	}
+	return closeUnclosedFences(body);
+}
+
+function commentMarkdown(comment: PreviewComment, index: number): string {
+	const author = clean(comment.author) || "unknown";
+	const first = index === 0;
+	const label = first ? `**@${author}**` : `**Reply from @${author}**`;
+	const placeholder = first ? "_No comment body._" : "_No reply body._";
+	return `${label} · ${formatPreviewTimestamp(comment.createdAt)}\n\n${bodyOrPlaceholder(comment.body, placeholder)}`;
+}
+
+function threadMarkdown(thread: PreviewThread): string {
+	const path = inlineCode(clean(thread.path) || "unknown path");
+	const state = thread.isResolved ? "resolved" : "unresolved";
+	const entries = thread.comments.map((comment, index) => commentMarkdown(comment, index));
+	if (entries.length === 0) {
+		entries.push("_No comments in this thread._");
+	}
+	if (thread.comments.length < thread.totalComments) {
+		entries.push(
+			`_Showing first ${thread.comments.length} of ${thread.totalComments} thread comments._`,
+		);
+	}
+	return `### ${path} · ${state}\n\n${entries.join("\n\n")}`;
+}
+
+function generalCommentMarkdown(comment: PreviewComment): string {
+	const author = clean(comment.author) || "unknown";
+	return `### @${author} · ${formatPreviewTimestamp(comment.createdAt)}\n\n${bodyOrPlaceholder(comment.body, "_No comment body._")}`;
+}
+
+function reviewMarkdown(review: PreviewReview): string {
+	const author = clean(review.author) || "unknown";
+	const state = clean(review.state) || "unknown";
+	return `### @${author} · ${state} · ${formatPreviewTimestamp(review.createdAt)}\n\n${bodyOrPlaceholder(review.body, "_No review body._")}`;
+}
+
+function truncationLine(label: string, fetched: number, total: number): string {
+	if (fetched >= total) {
+		return "";
+	}
+	return `_Showing first ${fetched} of ${total} ${label}._`;
+}
+
+function listSection(title: string, entries: string[], empty: string, notice: string): string {
+	const content = entries.length > 0 ? entries.join("\n\n") : empty;
+	const body = notice ? `${notice}\n\n${content}` : content;
+	return `## ${title}\n\n${body}`;
+}
+
+function unresolvedPreviewMarkdown(preview: CommentPreview): string {
+	const threads = preview.threads.filter((thread) => !thread.isResolved);
+	const notice = truncationLine("review threads", preview.threads.length, preview.totals.threads);
+	if (threads.length === 0) {
+		if (notice) {
+			return `No unresolved review threads in the fetched thread page.\n\n${notice}`;
+		}
+		return "No unresolved review threads.";
+	}
+	const body = threads.map(threadMarkdown).join("\n\n---\n\n");
+	return notice ? `${notice}\n\n${body}` : body;
+}
+
+function allCommentsPreviewMarkdown(preview: CommentPreview): string {
+	const total = preview.totals.comments + preview.totals.reviews + preview.totals.threads;
+	if (
+		total === 0 &&
+		preview.comments.length === 0 &&
+		preview.reviews.length === 0 &&
+		preview.threads.length === 0
+	) {
+		return "No comments.";
+	}
+	const sections = [
+		listSection(
+			"General comments",
+			preview.comments.map(generalCommentMarkdown),
+			"_No general comments._",
+			truncationLine("comments", preview.comments.length, preview.totals.comments),
+		),
+		listSection(
+			"Reviews",
+			preview.reviews.map(reviewMarkdown),
+			"_No reviews._",
+			truncationLine("reviews", preview.reviews.length, preview.totals.reviews),
+		),
+		listSection(
+			"Review threads",
+			preview.threads.map(threadMarkdown),
+			"_No review threads._",
+			truncationLine("review threads", preview.threads.length, preview.totals.threads),
+		),
+	];
+	return sections.join("\n\n");
+}
+
+export function commentPreviewMarkdown(preview: CommentPreview, mode: PreviewMode): string {
+	return mode === "unresolved"
+		? unresolvedPreviewMarkdown(preview)
+		: allCommentsPreviewMarkdown(preview);
+}
+
+export function unresolvedCountLabel(
+	pr: Pick<PullRequest, "unresolvedThreads" | "preview">,
+): string {
+	const lowerBound = pr.preview.threads.length < pr.preview.totals.threads;
+	return `${pr.unresolvedThreads}${lowerBound ? "+" : ""} unresolved`;
 }
 
 export function errorKind(error: unknown): FetchErrorKind {

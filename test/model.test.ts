@@ -4,15 +4,21 @@ import {
 	ageOf,
 	checksLineOf,
 	clean,
+	cleanBody,
+	type CommentPreview,
+	commentPreviewMarkdown,
 	copyToClipboard,
+	COMMENT_PAGE_SIZE,
 	countsQuery,
 	createMonitor,
+	REVIEW_PAGE_SIZE,
 	detectRepo,
 	detectTrackedRepository,
 	type Execute,
 	errorKind,
 	fetchActivePR,
 	fetchCounts,
+	formatPreviewTimestamp,
 	lifecycleOf,
 	MERGE_TONE,
 	type MergeLine,
@@ -28,9 +34,12 @@ import {
 	type Snapshot,
 	splitPRUrl,
 	summarize,
+	THREAD_COMMENT_PAGE_SIZE,
+	THREAD_PAGE_SIZE,
 	summarizeChecks,
 	summarizeReview,
 	type Tone,
+	unresolvedCountLabel,
 } from "../model.ts";
 
 test("run resolves with stdout", async () => {
@@ -272,51 +281,540 @@ test("clean strips controls and collapses whitespace", () => {
 	assert.equal(clean(undefined), "");
 });
 
-test("parseCounts sums totals and counts unresolved threads", () => {
+test("cleanBody preserves newlines and tabs while stripping terminal sequences", () => {
+	assert.equal(cleanBody("  a\r\n\tb\x1b[31mred\x1b[0m  "), "a\n\tbred");
+	assert.equal(cleanBody("x\x1b]0;title\x07y\u202ez\u2066w"), "xyzw");
+	assert.equal(cleanBody("one\ntwo\x00three\n\nfour"), "one\ntwothree\n\nfour");
+	assert.equal(cleanBody(undefined), "");
+});
+
+test("parseCounts parses preview data and computes counts from totals", () => {
 	const counts = parseCounts(
 		JSON.stringify({
 			data: {
 				repository: {
 					pullRequest: {
-						comments: { totalCount: 2 },
-						reviews: { totalCount: 3 },
+						comments: {
+							totalCount: 5,
+							nodes: [
+								{
+									author: { login: "alice" },
+									createdAt: "2026-12-19T10:00:00Z",
+									body: "Looks good\r\n\twith detail",
+								},
+							],
+						},
+						reviews: {
+							totalCount: 3,
+							nodes: [
+								{
+									author: { login: " bob " },
+									state: "APPROVED",
+									createdAt: "2026-12-19T11:00:00Z",
+									body: "Ship it",
+								},
+								{
+									author: null,
+									state: "COMMENTED",
+									createdAt: "2026-12-19T11:05:00Z",
+									body: "",
+								},
+							],
+						},
 						reviewThreads: {
 							totalCount: 4,
-							nodes: [{ isResolved: false }, { isResolved: true }, { isResolved: false }, {}],
+							nodes: [
+								{
+									isResolved: false,
+									path: " src/a.ts ",
+									comments: {
+										totalCount: 2,
+										nodes: [
+											{
+												author: { login: "carol" },
+												createdAt: "2026-12-19T12:00:00Z",
+												body: "Fix this",
+											},
+											{
+												author: { login: "dave" },
+												createdAt: "2026-12-19T12:10:00Z",
+												body: "Done",
+											},
+										],
+									},
+								},
+								{
+									isResolved: true,
+									path: "src/b.ts",
+									comments: { totalCount: 0, nodes: [] },
+								},
+								{
+									isResolved: false,
+									path: "src/c.ts",
+									comments: {
+										totalCount: 1,
+										nodes: [
+											{
+												author: null,
+												createdAt: "2026-12-19T12:20:00Z",
+												body: "Ping",
+											},
+										],
+									},
+								},
+							],
 						},
 					},
 				},
 			},
 		}),
 	);
-	assert.deepEqual(counts, { unresolvedThreads: 2, totalComments: 9 });
+	assert.deepEqual(counts, {
+		unresolvedThreads: 2,
+		totalComments: 12,
+		preview: {
+			comments: [
+				{
+					author: "alice",
+					createdAt: "2026-12-19T10:00:00Z",
+					body: "Looks good\n\twith detail",
+				},
+			],
+			reviews: [
+				{
+					author: "bob",
+					state: "APPROVED",
+					createdAt: "2026-12-19T11:00:00Z",
+					body: "Ship it",
+				},
+				{
+					author: "unknown",
+					state: "COMMENTED",
+					createdAt: "2026-12-19T11:05:00Z",
+					body: "",
+				},
+			],
+			threads: [
+				{
+					path: "src/a.ts",
+					isResolved: false,
+					totalComments: 2,
+					comments: [
+						{
+							author: "carol",
+							createdAt: "2026-12-19T12:00:00Z",
+							body: "Fix this",
+						},
+						{
+							author: "dave",
+							createdAt: "2026-12-19T12:10:00Z",
+							body: "Done",
+						},
+					],
+				},
+				{ path: "src/b.ts", isResolved: true, totalComments: 0, comments: [] },
+				{
+					path: "src/c.ts",
+					isResolved: false,
+					totalComments: 1,
+					comments: [
+						{
+							author: "unknown",
+							createdAt: "2026-12-19T12:20:00Z",
+							body: "Ping",
+						},
+					],
+				},
+			],
+			totals: { comments: 5, reviews: 3, threads: 4 },
+		},
+	});
 });
 
-test("parseCounts rejects malformed payloads", () => {
-	assert.throws(() => parseCounts("not json"));
-	assert.throws(() => parseCounts(JSON.stringify({})));
-	assert.throws(() => parseCounts(JSON.stringify({ data: { repository: { pullRequest: null } } })));
-	assert.throws(() =>
-		parseCounts(
-			JSON.stringify({
-				data: {
-					repository: {
-						pullRequest: {
-							comments: { totalCount: -1 },
-							reviews: { totalCount: 0 },
-							reviewThreads: { totalCount: 0, nodes: [] },
+test("parseCounts preserves totals and reply totals when preview nodes are capped", () => {
+	const counts = parseCounts(
+		JSON.stringify({
+			data: {
+				repository: {
+					pullRequest: {
+						comments: {
+							totalCount: 250,
+							nodes: [
+								{
+									author: { login: "alice" },
+									createdAt: "2026-12-19T10:00:00Z",
+									body: "First page",
+								},
+							],
+						},
+						reviews: { totalCount: 7, nodes: [] },
+						reviewThreads: {
+							totalCount: 120,
+							nodes: [
+								{
+									isResolved: false,
+									path: "src/x.ts",
+									comments: {
+										totalCount: 9,
+										nodes: [
+											{
+												author: { login: "alice" },
+												createdAt: "2026-12-19T10:00:00Z",
+												body: "Root",
+											},
+											{
+												author: { login: "bob" },
+												createdAt: "2026-12-19T10:05:00Z",
+												body: "Reply",
+											},
+										],
+									},
+								},
+							],
 						},
 					},
 				},
-			}),
-		),
+			},
+		}),
 	);
+	assert.equal(counts.unresolvedThreads, 1);
+	assert.equal(counts.totalComments, 377);
+	assert.equal(counts.preview.comments.length, 1);
+	assert.equal(counts.preview.totals.comments, 250);
+	assert.equal(counts.preview.totals.reviews, 7);
+	assert.equal(counts.preview.totals.threads, 120);
+	assert.equal(counts.preview.threads[0]?.totalComments, 9);
+	assert.equal(counts.preview.threads[0]?.comments.length, 2);
 });
 
-test("countsQuery validates the PR number", () => {
+test("parseCounts accepts empty lists and rejects malformed payloads", () => {
+	const baseCounts = {
+		comments: { totalCount: 0, nodes: [] as unknown[] },
+		reviews: { totalCount: 0, nodes: [] as unknown[] },
+		reviewThreads: { totalCount: 0, nodes: [] as unknown[] },
+	};
+	const parsePayload = (pullRequest: unknown) =>
+		parseCounts(JSON.stringify({ data: { repository: { pullRequest } } }));
+	assert.deepEqual(parsePayload(baseCounts), {
+		unresolvedThreads: 0,
+		totalComments: 0,
+		preview: {
+			comments: [],
+			reviews: [],
+			threads: [],
+			totals: { comments: 0, reviews: 0, threads: 0 },
+		},
+	});
+	assert.throws(() => parseCounts("not json"));
+	assert.throws(() => parseCounts(JSON.stringify({})));
+	assert.throws(() => parsePayload(null));
+	for (const pullRequest of [
+		{ ...baseCounts, comments: { totalCount: -1, nodes: [] } },
+		{ ...baseCounts, comments: { totalCount: 0 } },
+		{ ...baseCounts, reviews: { totalCount: 0, nodes: "bad" } },
+		{ ...baseCounts, reviewThreads: { totalCount: 0, nodes: [{ isResolved: false, path: "a" }] } },
+		{
+			...baseCounts,
+			reviewThreads: {
+				totalCount: 1,
+				nodes: [{ isResolved: false, path: "a", comments: { totalCount: 0, nodes: "bad" } }],
+			},
+		},
+		{
+			...baseCounts,
+			reviewThreads: {
+				totalCount: 1,
+				nodes: [{ isResolved: "no", path: "a", comments: { totalCount: 0, nodes: [] } }],
+			},
+		},
+		{
+			...baseCounts,
+			comments: {
+				totalCount: 1,
+				nodes: [{ author: "alice", createdAt: "x", body: "b" }],
+			},
+		},
+		{
+			...baseCounts,
+			comments: {
+				totalCount: 1,
+				nodes: [{ author: { login: "a" }, createdAt: "x" }],
+			},
+		},
+		{
+			...baseCounts,
+			reviews: {
+				totalCount: 1,
+				nodes: [{ author: { login: "a" }, createdAt: "x", body: "b" }],
+			},
+		},
+	]) {
+		assert.throws(() => parsePayload(pullRequest));
+	}
+});
+
+const previewFixture = (): CommentPreview => ({
+	comments: [{ author: "alice", createdAt: "2026-12-19T10:00:00Z", body: "General body" }],
+	reviews: [
+		{
+			author: "bob",
+			state: "APPROVED",
+			createdAt: "2026-12-19T11:00:00Z",
+			body: "Review body",
+		},
+		{
+			author: "carol",
+			state: "COMMENTED",
+			createdAt: "2026-12-19T11:05:00Z",
+			body: "",
+		},
+	],
+	threads: [
+		{
+			path: "src/a.ts",
+			isResolved: false,
+			totalComments: 2,
+			comments: [
+				{ author: "carol", createdAt: "2026-12-19T12:00:00Z", body: "Fix this" },
+				{ author: "dave", createdAt: "2026-12-19T12:10:00Z", body: "Done" },
+			],
+		},
+		{
+			path: "src/b.ts",
+			isResolved: true,
+			totalComments: 1,
+			comments: [
+				{
+					author: "erin",
+					createdAt: "2026-12-19T13:00:00Z",
+					body: "Resolved note",
+				},
+			],
+		},
+	],
+	totals: { comments: 1, reviews: 2, threads: 2 },
+});
+
+test("commentPreviewMarkdown renders only unresolved threads in unresolved mode", () => {
+	const unresolved = commentPreviewMarkdown(previewFixture(), "unresolved");
+	for (const expected of [
+		"### `src/a.ts` · unresolved",
+		"**@carol** · 2026-12-19 12:00 UTC",
+		"Fix this",
+		"**Reply from @dave** · 2026-12-19 12:10 UTC",
+		"Done",
+	]) {
+		assert.ok(unresolved.includes(expected), `missing ${JSON.stringify(expected)}`);
+	}
+	for (const absent of [
+		"src/b.ts",
+		"Resolved note",
+		"General body",
+		"Review body",
+		"General comments",
+	]) {
+		assert.ok(!unresolved.includes(absent), `must omit ${JSON.stringify(absent)}`);
+	}
+});
+
+test("commentPreviewMarkdown all mode renders every comment category and state", () => {
+	const all = commentPreviewMarkdown(previewFixture(), "all");
+	for (const expected of [
+		"## General comments",
+		"### @alice · 2026-12-19 10:00 UTC",
+		"General body",
+		"## Reviews",
+		"### @bob · APPROVED · 2026-12-19 11:00 UTC",
+		"Review body",
+		"_No review body._",
+		"## Review threads",
+		"### `src/a.ts` · unresolved",
+		"### `src/b.ts` · resolved",
+		"Resolved note",
+		"**Reply from @dave**",
+	]) {
+		assert.ok(all.includes(expected), `missing ${JSON.stringify(expected)}`);
+	}
+});
+
+test("commentPreviewMarkdown shows explicit truncation notices", () => {
+	const preview: CommentPreview = {
+		comments: [{ author: "a", createdAt: "2026-12-19T10:00:00Z", body: "First page" }],
+		reviews: [],
+		threads: [
+			{
+				path: "src/a.ts",
+				isResolved: false,
+				totalComments: 9,
+				comments: [
+					{ author: "a", createdAt: "2026-12-19T10:00:00Z", body: "Root" },
+					{ author: "b", createdAt: "2026-12-19T10:05:00Z", body: "Reply" },
+				],
+			},
+		],
+		totals: { comments: 250, reviews: 5, threads: 120 },
+	};
+	const all = commentPreviewMarkdown(preview, "all");
+	for (const expected of [
+		"_Showing first 1 of 250 comments._",
+		"_Showing first 0 of 5 reviews._",
+		"_Showing first 1 of 120 review threads._",
+		"_Showing first 2 of 9 thread comments._",
+	]) {
+		assert.ok(all.includes(expected), `missing ${JSON.stringify(expected)}`);
+	}
+	const unresolved = commentPreviewMarkdown(preview, "unresolved");
+	assert.ok(unresolved.includes("_Showing first 1 of 120 review threads._"));
+});
+
+test("commentPreviewMarkdown renders explicit empty messages", () => {
+	const empty: CommentPreview = {
+		comments: [],
+		reviews: [],
+		threads: [],
+		totals: { comments: 0, reviews: 0, threads: 0 },
+	};
+	assert.equal(commentPreviewMarkdown(empty, "all"), "No comments.");
+	assert.equal(commentPreviewMarkdown(empty, "unresolved"), "No unresolved review threads.");
+	const resolvedOnly: CommentPreview = {
+		...previewFixture(),
+		threads: previewFixture().threads.filter((thread) => thread.isResolved),
+		totals: { comments: 1, reviews: 2, threads: 1 },
+	};
+	assert.equal(commentPreviewMarkdown(resolvedOnly, "unresolved"), "No unresolved review threads.");
+	const cappedResolved: CommentPreview = {
+		...resolvedOnly,
+		totals: { comments: 1, reviews: 2, threads: 120 },
+	};
+	const qualified = commentPreviewMarkdown(cappedResolved, "unresolved");
+	assert.ok(qualified.includes("No unresolved review threads in the fetched thread page."));
+	assert.ok(qualified.includes("_Showing first 1 of 120 review threads._"));
+});
+
+test("commentPreviewMarkdown sanitizes bodies and formats timestamps", () => {
+	const preview: CommentPreview = {
+		comments: [
+			{
+				author: "a",
+				createdAt: "not-a-date",
+				body: "line1\r\nline2\x1b[31mred\u202e",
+			},
+		],
+		reviews: [],
+		threads: [],
+		totals: { comments: 1, reviews: 0, threads: 0 },
+	};
+	const all = commentPreviewMarkdown(preview, "all");
+	assert.ok(all.includes("### @a · not-a-date"));
+	assert.ok(all.includes("line1\nline2red"));
+	assert.ok(!all.includes("\x1b"), "must strip escape sequences");
+	assert.ok(!all.includes("\u202e"), "must strip bidi overrides");
+	assert.equal(formatPreviewTimestamp("2026-12-19T12:10:59Z"), "2026-12-19 12:10 UTC");
+	assert.equal(formatPreviewTimestamp("bad"), "bad");
+	assert.equal(formatPreviewTimestamp(""), "unknown");
+});
+
+test("commentPreviewMarkdown closes unclosed code fences before later entries", () => {
+	const preview: CommentPreview = {
+		comments: [
+			{ author: "a", createdAt: "2026-12-19T10:00:00Z", body: "```ts\nconst x = 1" },
+			{ author: "b", createdAt: "2026-12-19T10:05:00Z", body: "~~~\nstill open" },
+		],
+		reviews: [],
+		threads: [],
+		totals: { comments: 2, reviews: 0, threads: 0 },
+	};
+	const all = commentPreviewMarkdown(preview, "all");
+	assert.ok(all.includes("```ts\nconst x = 1\n```\n\n### @b"));
+	assert.ok(all.includes("~~~\nstill open\n~~~"));
+	const closed = commentPreviewMarkdown(
+		{
+			...preview,
+			comments: [
+				{
+					author: "a",
+					createdAt: "2026-12-19T10:00:00Z",
+					body: "```js\nconst ok = true\n```",
+				},
+			],
+			totals: { comments: 1, reviews: 0, threads: 0 },
+		},
+		"all",
+	);
+	assert.equal((closed.match(/```/g) ?? []).length, 2, "closed fences are unchanged");
+});
+
+test("commentPreviewMarkdown preserves balanced fences inside list items", () => {
+	const body = "- ```\n  code\n  ```";
+	const preview: CommentPreview = {
+		comments: [{ author: "a", createdAt: "2026-12-19T10:00:00Z", body }],
+		reviews: [],
+		threads: [],
+		totals: { comments: 1, reviews: 0, threads: 0 },
+	};
+	const all = commentPreviewMarkdown(preview, "all");
+	assert.ok(all.includes(body));
+	assert.equal((all.match(/```/g) ?? []).length, 2);
+});
+
+test("commentPreviewMarkdown keeps container-prefixed lines inside top-level fences", () => {
+	for (const line of ["- ```", "> ```"]) {
+		const body = `\`\`\`\n${line}\ncode\n\`\`\``;
+		const preview: CommentPreview = {
+			comments: [{ author: "a", createdAt: "2026-12-19T10:00:00Z", body }],
+			reviews: [],
+			threads: [],
+			totals: { comments: 1, reviews: 0, threads: 0 },
+		};
+		const all = commentPreviewMarkdown(preview, "all");
+		assert.ok(all.includes(body), `body must stay unchanged for ${line}`);
+		assert.equal(
+			(all.match(/```/g) ?? []).length,
+			3,
+			`container-prefixed line must not close a top-level fence for ${line}`,
+		);
+	}
+	const quoted = "> ```\n> code\n> ```";
+	const preview: CommentPreview = {
+		comments: [{ author: "a", createdAt: "2026-12-19T10:00:00Z", body: quoted }],
+		reviews: [],
+		threads: [],
+		totals: { comments: 1, reviews: 0, threads: 0 },
+	};
+	const all = commentPreviewMarkdown(preview, "all");
+	assert.ok(all.includes(quoted));
+	assert.equal((all.match(/```/g) ?? []).length, 2);
+});
+
+test("unresolvedCountLabel marks capped review-thread pages as a lower bound", () => {
+	assert.equal(
+		unresolvedCountLabel({ unresolvedThreads: 1, preview: previewFixture() }),
+		"1 unresolved",
+	);
+	const capped: CommentPreview = {
+		...previewFixture(),
+		totals: { comments: 1, reviews: 2, threads: 120 },
+	};
+	assert.equal(unresolvedCountLabel({ unresolvedThreads: 1, preview: capped }), "1+ unresolved");
+});
+
+test("countsQuery validates the PR number and fetches capped preview fields", () => {
 	assert.throws(() => countsQuery({ owner: "o", repo: "r", number: 0 }));
 	const query = countsQuery({ owner: "o", repo: "r", number: 42 });
 	assert.match(query, /pullRequest\(number: 42\)/);
+	assert.match(query, new RegExp(`comments\\(first: ${COMMENT_PAGE_SIZE}\\)`));
+	assert.match(query, new RegExp(`reviews\\(first: ${REVIEW_PAGE_SIZE}\\)`));
+	assert.match(query, new RegExp(`reviewThreads\\(first: ${THREAD_PAGE_SIZE}\\)`));
+	assert.match(query, new RegExp(`comments\\(first: ${THREAD_COMMENT_PAGE_SIZE}\\)`));
+	assert.equal((query.match(/totalCount/g) ?? []).length, 4);
+	assert.match(query, /nodes \{ author \{ login \} createdAt body \}/);
+	assert.match(query, /nodes \{ author \{ login \} state createdAt body \}/);
+	assert.match(query, /isResolved/);
+	assert.match(query, /path/);
+	assert.ok(COMMENT_PAGE_SIZE > 0 && COMMENT_PAGE_SIZE <= 100);
+	assert.ok(REVIEW_PAGE_SIZE > 0 && REVIEW_PAGE_SIZE <= 100);
+	assert.ok(THREAD_PAGE_SIZE > 0 && THREAD_PAGE_SIZE <= 100);
+	assert.ok(THREAD_COMMENT_PAGE_SIZE > 0 && THREAD_COMMENT_PAGE_SIZE <= 50);
 });
 
 test("fetch helpers use the locked argv shapes", async () => {
@@ -358,9 +856,74 @@ test("fetch helpers use the locked argv shapes", async () => {
 	assert.ok(!prList.args.includes("view"), "must not resolve historical PRs with pr view");
 	assert.equal(counts.file, "gh");
 	assert.ok(counts.args.includes("graphql"));
+	assert.ok(
+		(options[1]?.maxBuffer ?? 0) >= 32 * 1024 * 1024,
+		"comment payloads need a larger output buffer",
+	);
 	const query = counts.args[counts.args.length - 1];
 	assert.ok(query);
 	assert.match(query, /^query=query \{\s*repository\(owner: "o", name: "r"\)/);
+});
+
+test("fetchCounts retries with reduced preview pages when output overflows", async () => {
+	const calls: { file: string; args: string[]; maxBuffer?: number }[] = [];
+	let attempt = 0;
+	const execute: Execute = async (file, args, options) => {
+		calls.push({ file, args, maxBuffer: options?.maxBuffer });
+		attempt++;
+		if (attempt === 1) {
+			throw Object.assign(new Error("stdout maxBuffer length exceeded"), {
+				code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+			});
+		}
+		return "{}";
+	};
+	const result = await fetchCounts(
+		{ owner: "o", repo: "r", number: 9 },
+		"/repo",
+		new AbortController().signal,
+		execute,
+	);
+	assert.equal(result, "{}");
+	assert.equal(calls.length, 2);
+	const fullQuery = calls[0]?.args.at(-1) ?? "";
+	const fallbackQuery = calls[1]?.args.at(-1) ?? "";
+	assert.match(fullQuery, new RegExp(`comments\\(first: ${COMMENT_PAGE_SIZE}\\)`));
+	assert.match(fallbackQuery, /reviews\(first: 1\)/);
+	assert.match(fallbackQuery, new RegExp(`reviewThreads\\(first: ${THREAD_PAGE_SIZE}\\)`));
+	assert.equal(
+		(fallbackQuery.match(/comments\(first: 1\)/g) ?? []).length,
+		2,
+		"top-level and thread comment pages drop to one",
+	);
+	assert.equal(calls[1]?.file, "gh");
+	assert.ok((calls[1]?.maxBuffer ?? 0) >= 32 * 1024 * 1024);
+});
+
+test("fetchCounts does not retry other failures or aborted requests", async () => {
+	let calls = 0;
+	const signal = new AbortController().signal;
+	const failing: Execute = async () => {
+		calls++;
+		throw new Error("network down");
+	};
+	await assert.rejects(
+		fetchCounts({ owner: "o", repo: "r", number: 9 }, "/repo", signal, failing),
+		/network down/,
+	);
+	assert.equal(calls, 1);
+	const aborted = new AbortController();
+	aborted.abort();
+	const overflow: Execute = async () => {
+		calls++;
+		throw Object.assign(new Error("stdout maxBuffer length exceeded"), {
+			code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+		});
+	};
+	await assert.rejects(
+		fetchCounts({ owner: "o", repo: "r", number: 9 }, "/repo", aborted.signal, overflow),
+	);
+	assert.equal(calls, 2, "aborted overflow must not retry");
 });
 
 test("detectRepo resolves this repository and rejects non-repositories", async () => {
@@ -695,9 +1258,52 @@ function monitorCounts() {
 		data: {
 			repository: {
 				pullRequest: {
-					comments: { totalCount: 1 },
-					reviews: { totalCount: 2 },
-					reviewThreads: { totalCount: 1, nodes: [{ isResolved: false }] },
+					comments: {
+						totalCount: 1,
+						nodes: [
+							{
+								author: { login: "alice" },
+								createdAt: "2026-09-10T12:00:00Z",
+								body: "General comment",
+							},
+						],
+					},
+					reviews: {
+						totalCount: 2,
+						nodes: [
+							{
+								author: { login: "bob" },
+								state: "APPROVED",
+								createdAt: "2026-09-10T12:01:00Z",
+								body: "LGTM",
+							},
+							{
+								author: { login: "carol" },
+								state: "COMMENTED",
+								createdAt: "2026-09-10T12:02:00Z",
+								body: "Note",
+							},
+						],
+					},
+					reviewThreads: {
+						totalCount: 1,
+						nodes: [
+							{
+								isResolved: false,
+								path: "src/app.ts",
+								comments: {
+									totalCount: 1,
+									nodes: [
+										{
+											author: { login: "dave" },
+											createdAt: "2026-09-10T12:03:00Z",
+											body: "Please fix",
+										},
+									],
+								},
+							},
+						],
+					},
 				},
 			},
 		},
@@ -835,6 +1441,38 @@ test("monitor retains stale data on errors and clears on a successful empty resu
 	assert.equal(state(harness).pr, null);
 	assert.equal(state(harness).error, "");
 	assert.ok(state(harness).fetchedAt > 0);
+	harness.monitor.stop();
+});
+
+test("monitor publishes preview data and retains it when refresh fails", async () => {
+	const harness = setupMonitor();
+	harness.monitor.tick();
+	await harness.flush();
+	await harness.flush();
+	const pr = state(harness).pr;
+	assert.ok(pr);
+	assert.equal(pr.unresolvedThreads, 1);
+	assert.equal(pr.totalComments, 4);
+	assert.deepEqual(pr.preview.comments, [
+		{
+			author: "alice",
+			createdAt: "2026-09-10T12:00:00Z",
+			body: "General comment",
+		},
+	]);
+	assert.equal(pr.preview.reviews[0]?.state, "APPROVED");
+	assert.equal(pr.preview.threads[0]?.path, "src/app.ts");
+	assert.equal(pr.preview.threads[0]?.comments[0]?.body, "Please fix");
+	assert.deepEqual(pr.preview.totals, { comments: 1, reviews: 2, threads: 1 });
+	harness.setFailure(new Error("network down"));
+	harness.monitor.tick(true);
+	await harness.flush();
+	await harness.flush();
+	const stale = state(harness);
+	assert.equal(stale.error, "PR refresh failed");
+	assert.equal(stale.pr?.preview.comments[0]?.body, "General comment");
+	assert.equal(stale.pr?.preview.reviews[0]?.state, "APPROVED");
+	assert.equal(stale.pr?.preview.threads[0]?.path, "src/app.ts");
 	harness.monitor.stop();
 });
 

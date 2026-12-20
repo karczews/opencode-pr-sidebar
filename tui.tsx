@@ -1,24 +1,40 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
+import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { ResolvedTheme } from "@opencode/theme/tui";
-import type { RGBA } from "@opentui/core";
-import { createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import {
+	CodeRenderable,
+	type Renderable,
+	type RGBA,
+	SyntaxStyle,
+	TextAttributes,
+	isRenderable,
+} from "@opentui/core";
+import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
 import {
 	ageOf,
 	checksLineOf,
 	clean,
+	commentPreviewMarkdown,
 	copyToClipboard,
 	createMonitor,
 	MERGE_TONE,
 	type Monitor,
 	openBrowser,
+	type PreviewMode,
 	type PullRequest,
 	type Snapshot,
 	summarize,
 	type Tone,
+	unresolvedCountLabel,
 } from "./model.ts";
 
 const POLL_MS = 5000;
+
+const PREVIEW_TITLES: Record<PreviewMode, string> = {
+	unresolved: "Unresolved review threads",
+	all: "All comments",
+};
 
 function toneColor(theme: ResolvedTheme, tone: Tone): RGBA {
 	if (tone === "success") {
@@ -79,6 +95,156 @@ function ActionButton(props: {
 	);
 }
 
+function CountTarget(props: { label: string; theme: ResolvedTheme; onPress: () => void }) {
+	const [over, setOver] = createSignal(false);
+	return (
+		<box
+			flexShrink={0}
+			onMouseOver={() => setOver(true)}
+			onMouseOut={() => setOver(false)}
+			onMouseUp={(event) => {
+				if (event.button !== 0) {
+					return;
+				}
+				event.stopPropagation();
+				props.onPress();
+			}}
+		>
+			<text
+				fg={over() ? props.theme.markdown.link : props.theme.text.muted}
+				attributes={over() ? TextAttributes.UNDERLINE : undefined}
+			>
+				{props.label}
+			</text>
+		</box>
+	);
+}
+
+function markdownSyntaxStyles(theme: ResolvedTheme, bg: RGBA) {
+	const markdown = theme.markdown;
+	return {
+		default: { fg: markdown.text, bg },
+		"markup.heading": { fg: markdown.heading, bg, bold: true },
+		"markup.strong": { fg: markdown.strong, bg, bold: true },
+		"markup.italic": { fg: markdown.emphasis, bg, italic: true },
+		"markup.list": { fg: markdown.listItem, bg },
+		"markup.quote": { fg: markdown.blockQuote, bg, italic: true },
+		"markup.raw": { fg: markdown.code, bg },
+		"markup.link": { fg: markdown.link, bg, underline: true },
+		"markup.link.url": { fg: markdown.link, bg, underline: true },
+		"markup.link.label": { fg: markdown.linkText, bg, underline: true },
+		"markup.strikethrough": { fg: theme.text.muted, bg, dim: true },
+	};
+}
+
+function updateMarkdownCode(renderable: Renderable, syntaxStyle: SyntaxStyle): void {
+	if (renderable instanceof CodeRenderable) {
+		renderable.wrapMode = "char";
+		renderable.syntaxStyle = syntaxStyle;
+	}
+	for (const child of renderable.getChildren()) {
+		if (isRenderable(child)) {
+			updateMarkdownCode(child, syntaxStyle);
+		}
+	}
+}
+
+function CommentPreviewDialog(props: {
+	context: Plugin.Context;
+	title: string;
+	meta: string;
+	stale: boolean;
+	content: string;
+	theme: () => ResolvedTheme;
+}) {
+	const dims = useTerminalDimensions();
+	const scene = useRenderer();
+	const theme = () => props.theme();
+	const background = () => theme().surface("dialog").background.base;
+	let markdownView: Renderable | undefined;
+	const close = () => {
+		props.context.renderer.clearSelection();
+		props.context.ui.dialog.clear();
+	};
+	props.context.keymap.layer(() => ({
+		mode: "modal",
+		priority: 10,
+		commands: [{ bind: "escape", run: close }],
+	}));
+	const syntaxStyle = createMemo(() =>
+		SyntaxStyle.fromStyles(markdownSyntaxStyles(theme(), background()), scene.nativeScene),
+	);
+	createEffect((previous: SyntaxStyle | undefined) => {
+		const style = syntaxStyle();
+		if (markdownView) {
+			updateMarkdownCode(markdownView, style);
+		}
+		previous?.destroy();
+		return style;
+	}, undefined);
+	onCleanup(() => syntaxStyle().destroy());
+	return (
+		<box
+			flexDirection="column"
+			width="100%"
+			height={Math.max(1, dims().height - 4)}
+			paddingLeft={2}
+			paddingRight={2}
+			paddingBottom={1}
+			backgroundColor={background()}
+		>
+			<box flexDirection="column" flexShrink={0} paddingBottom={1}>
+				<box flexDirection="row">
+					<text flexGrow={1} fg={theme().text.base}>
+						<b>{props.title}</b>
+					</text>
+					<box
+						flexShrink={0}
+						onMouseUp={(event) => {
+							if (event.button !== 0) {
+								return;
+							}
+							event.stopPropagation();
+							close();
+						}}
+					>
+						<text fg={theme().markdown.link}>
+							<u>Close (esc)</u>
+						</text>
+					</box>
+				</box>
+				<text fg={props.stale ? theme().text.feedback.warning.base : theme().text.muted}>
+					{props.meta}
+				</text>
+			</box>
+			<scrollbox
+				ref={(scrollbox) => {
+					scrollbox.verticalScrollBar.resetVisibilityControl();
+					scrollbox.horizontalScrollBar.resetVisibilityControl();
+				}}
+				width="100%"
+				flexGrow={1}
+				minHeight={0}
+				paddingRight={1}
+				scrollX={false}
+			>
+				<markdown
+					ref={(renderable) => {
+						markdownView = renderable;
+						updateMarkdownCode(renderable, syntaxStyle());
+					}}
+					width="100%"
+					content={props.content}
+					syntaxStyle={syntaxStyle()}
+					fg={theme().markdown.text}
+					bg={background()}
+					tableOptions={{ wrapMode: "char" }}
+				/>
+			</scrollbox>
+		</box>
+	);
+}
+
 function PrCard(props: {
 	pr: PullRequest;
 	now: number;
@@ -86,6 +252,7 @@ function PrCard(props: {
 	fetchedAt: number;
 	theme: ResolvedTheme;
 	onOpen: () => void;
+	onPreview: (mode: PreviewMode) => void;
 }) {
 	// One memoized summary per card: the merge, review, and checks lines share it.
 	const summary = createMemo(() => summarize(props.pr));
@@ -142,9 +309,21 @@ function PrCard(props: {
 					+{props.pr.additions.toLocaleString()} / -{props.pr.deletions.toLocaleString()} /{" "}
 					{props.pr.changedFiles} files
 				</text>
-				<text fg={props.theme.text.muted}>
-					{props.pr.unresolvedThreads} unresolved / {props.pr.totalComments} total comments
-				</text>
+				<box flexDirection="row" flexWrap="wrap">
+					<CountTarget
+						label={unresolvedCountLabel(props.pr)}
+						theme={props.theme}
+						onPress={() => props.onPreview("unresolved")}
+					/>
+					<text flexShrink={0} fg={props.theme.text.muted}>
+						{" / "}
+					</text>
+					<CountTarget
+						label={`${props.pr.totalComments} total comments`}
+						theme={props.theme}
+						onPress={() => props.onPreview("all")}
+					/>
+				</box>
 				<text fg={props.theme.text.muted}>Updated {ageOf(props.pr.updatedAt, props.now)}</text>
 				<text fg={props.theme.text.muted}>
 					{props.loading ? "Refreshing..." : `Checked ${ageOf(props.fetchedAt, props.now)}`}
@@ -218,6 +397,30 @@ export default Plugin.define({
 			}
 		}
 
+		function openCommentPreview(mode: PreviewMode) {
+			const value = pr();
+			if (!value) {
+				return;
+			}
+			const snapshot = state();
+			const content = commentPreviewMarkdown(value.preview, mode);
+			const freshness = `PR #${value.number} ${clean(value.title)} · Checked ${ageOf(snapshot.fetchedAt)}`;
+			const stale = snapshot.error !== "";
+			const meta = stale ? `${freshness} · STALE: ${snapshot.error}` : freshness;
+			context.renderer.clearSelection();
+			context.ui.dialog.show(() => (
+				<CommentPreviewDialog
+					context={context}
+					title={PREVIEW_TITLES[mode]}
+					meta={meta}
+					stale={stale}
+					content={content}
+					theme={theme}
+				/>
+			));
+			context.ui.dialog.set({ size: "xlarge", centered: true });
+		}
+
 		function Card() {
 			onMount(() => {
 				monitor = createMonitor({ directory, publish: setState });
@@ -263,6 +466,7 @@ export default Plugin.define({
 										fetchedAt={state().fetchedAt}
 										theme={theme()}
 										onOpen={open}
+										onPreview={openCommentPreview}
 									/>
 								)}
 							</Show>
@@ -308,6 +512,22 @@ export default Plugin.define({
 					palette: true,
 					enabled: () => Boolean(pr()),
 					run: () => void copy(),
+				},
+				{
+					id: "pr-sidebar.preview-unresolved",
+					title: "PR: Preview unresolved comments",
+					group: "Pull Request",
+					palette: true,
+					enabled: () => Boolean(pr()),
+					run: () => openCommentPreview("unresolved"),
+				},
+				{
+					id: "pr-sidebar.preview-all",
+					title: "PR: Preview all comments",
+					group: "Pull Request",
+					palette: true,
+					enabled: () => Boolean(pr()),
+					run: () => openCommentPreview("all"),
 				},
 				{
 					id: "pr-sidebar.refresh",
