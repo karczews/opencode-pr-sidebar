@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.4.0...v0.5.0) (2026-12-20)
+
+
+### Features
+
+* **pr-sidebar:** show failure reasons in checks preview ([#73](https://github.com/karczews/opencode-pr-sidebar/issues/73)) ([293c39d](https://github.com/karczews/opencode-pr-sidebar/commit/293c39da3738c3efc972bb22f9ea1ecf245ed710))
+
 ## [0.4.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.3.0...v0.4.0) (2026-12-20)
 
 
