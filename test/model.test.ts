@@ -1336,6 +1336,16 @@ test("attachCheckDetails leaves ambiguous shared-URL matches gloss-only", () => 
 	);
 	assert.equal(oneDetail[0]?.failedStep, undefined, "two rows sharing one URL stay gloss-only");
 	assert.equal(oneDetail[1]?.failedStep, undefined);
+	const jobUrl = "https://github.com/o/r/actions/runs/7/job/444";
+	const jobAmbiguous = attachCheckDetails(
+		[
+			{ ...entry("one"), detailsUrl: jobUrl },
+			{ ...entry("two"), detailsUrl: `${jobUrl} ` },
+		],
+		parseCheckDetails(detailPayload([{ ...node(444, "Step A"), detailsUrl: jobUrl }])),
+	);
+	assert.equal(jobAmbiguous[0]?.failedStep, undefined, "trailing-space duplicate stays gloss-only");
+	assert.equal(jobAmbiguous[1]?.failedStep, undefined);
 });
 
 test("fetchCheckDetails returns parsed detail and degrades to none on any failure", async () => {

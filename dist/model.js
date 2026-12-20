@@ -1151,7 +1151,7 @@ export function attachCheckDetails(rollup, details) {
     // showing another run's annotations under this row.
     const eligible = rollup.filter(isFailedCheckRun);
     const rollupByUrl = groupBy(eligible, (check) => check.detailsUrl?.trim() || undefined);
-    const rollupByJob = groupBy(eligible, (check) => jobIdOf(check.detailsUrl));
+    const rollupByJob = groupBy(eligible, (check) => jobIdOf(check.detailsUrl?.trim()));
     const detailsByUrl = groupBy(details, (detail) => detail.detailsUrl);
     const detailsByJob = groupBy(details, (detail) => detail.databaseId);
     return rollup.map((check) => {
