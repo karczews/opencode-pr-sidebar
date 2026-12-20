@@ -20,7 +20,7 @@
 - Replying to, resolving, or otherwise mutating comments/threads.
 - Fetching on click, lazy "load more" pagination, or refreshing inside an open dialog; the dialog shows the snapshot from when it opened.
 - Rendering diff hunks, review inline comments outside thread context, or making links inside comment markdown open a browser.
-- Changing PR selection, polling/throttle policy, command palette entries, or the existing card layout.
+- Changing PR selection, polling/throttle policy, or the existing card layout. The existing Open and Copy palette entries remain unchanged; the two preview commands are additive.
 
 ## Decisions
 
