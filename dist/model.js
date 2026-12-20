@@ -589,8 +589,18 @@ export function formatPreviewTimestamp(value) {
     const minutes = pad(date.getUTCMinutes());
     return `${year}-${month}-${day} ${hours}:${minutes} UTC`;
 }
+function stripFenceContainers(line) {
+    let value = line;
+    for (;;) {
+        const next = value.replace(/^[ \t]*>[ \t]?/, "").replace(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/, "");
+        if (next === value) {
+            return value;
+        }
+        value = next;
+    }
+}
 function openFenceOn(line) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(stripFenceContainers(line));
     const marker = match?.[1];
     const char = marker?.[0];
     if (!marker || !char) {
@@ -602,7 +612,9 @@ function openFenceOn(line) {
     return { char, length: marker.length };
 }
 function closesFence(line, fence) {
-    const stripped = line.replace(/^ {0,3}/, "").trimEnd();
+    const stripped = stripFenceContainers(line)
+        .replace(/^ {0,3}/, "")
+        .trimEnd();
     return stripped.length >= fence.length && [...stripped].every((part) => part === fence.char);
 }
 function closeUnclosedFences(body) {
@@ -670,7 +682,10 @@ function unresolvedPreviewMarkdown(preview) {
     const threads = preview.threads.filter((thread) => !thread.isResolved);
     const notice = truncationLine("review threads", preview.threads.length, preview.totals.threads);
     if (threads.length === 0) {
-        return notice ? `No unresolved review threads.\n\n${notice}` : "No unresolved review threads.";
+        if (notice) {
+            return `No unresolved review threads in the fetched thread page.\n\n${notice}`;
+        }
+        return "No unresolved review threads.";
     }
     const body = threads.map(threadMarkdown).join("\n\n---\n\n");
     return notice ? `${notice}\n\n${body}` : body;

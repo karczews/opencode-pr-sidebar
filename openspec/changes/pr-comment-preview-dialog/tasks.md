@@ -29,6 +29,9 @@
 - [x] 5.3 Retry oversized comment payloads with reduced page caps and verify fallback tests
 - [x] 5.4 Make body sanitization, code-fence containment, and UTC timestamps normative; verify tests
 - [x] 5.5 Add palette commands for both previews and verify keyboard-layer render test
+- [x] 5.6 Preserve balanced code fences inside list items while closing unclosed fences; verify model test
+- [x] 5.7 Show PR identity, freshness, and stale warning in the preview dialog header; verify render test
+- [x] 5.8 Qualify empty unresolved preview when the thread page is capped and verify the narrow-width test captures the resized frame
 
 ## Workflow follow-up
 

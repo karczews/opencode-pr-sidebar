@@ -34,8 +34,8 @@ The system SHALL open a preview dialog showing only unresolved review threads wh
 - **THEN** a centered xlarge dialog renders the unresolved threads with their paths, author, creation time, bodies, and reply context, and omits resolved threads, general comments, and reviews.
 
 #### Scenario: No unresolved threads
-- **WHEN** the user opens the unresolved preview and no review threads are unresolved
-- **THEN** the dialog shows an explicit empty message such as No unresolved review threads and no comment bodies.
+- **WHEN** the user opens the unresolved preview and no review threads on the fetched page are unresolved
+- **THEN** the dialog shows no comment bodies and an explicit empty message: No unresolved review threads when the full thread set was fetched, or a fetched-page qualification plus the truncation notice when the review-thread page is capped.
 
 ### Requirement: Preview all comments
 The system SHALL open a preview dialog showing all comments when the user activates the total count, including general comments, reviews, and review threads whether resolved or unresolved.
@@ -88,6 +88,17 @@ The system SHALL present preview content modally with its own Escape handler and
 #### Scenario: Preview text stays out of sidebar and toasts
 - **WHEN** the preview is opened, scrolled, or closed
 - **THEN** comment bodies render only inside the scrollable dialog, no preview content is shown in a toast or added to the sidebar, and the sidebar card's size and layout do not shift.
+
+### Requirement: Preserve preview snapshot context
+The preview dialog SHALL identify the pull request and show the snapshot's last-checked freshness at open time. When retained stale data is opened after a failed refresh, the dialog SHALL mark it stale with the failure kind while keeping the open preview frozen to that snapshot.
+
+#### Scenario: Preview from stale snapshot
+- **WHEN** the user opens either preview after a failed refresh retained the last successful comment data
+- **THEN** the dialog identifies the pull request, shows the failed refresh as stale, and displays the retained snapshot freshness and comments.
+
+#### Scenario: Fresh preview snapshot
+- **WHEN** the user opens either preview from a successful refresh
+- **THEN** the dialog shows the pull request number and title with the snapshot checked freshness and no stale warning.
 
 ### Requirement: Open comment previews from the command palette
 The system SHALL expose keyboard-reachable command palette actions for unresolved-thread previews and all-comments previews whenever an active pull request is available.
