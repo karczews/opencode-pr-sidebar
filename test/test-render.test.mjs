@@ -989,6 +989,7 @@ test("unresolved count opens an unresolved-only preview dialog", async () => {
 				"Unresolved review threads",
 				"src/login.ts",
 				"@dave",
+				"2026-12-19 12:00 UTC",
 				"Unresolved root",
 				"@erin",
 				"Reply detail",
@@ -1034,6 +1035,7 @@ test("total count opens an all-comments preview dialog", async () => {
 				"All comments",
 				"General comments",
 				"@alice",
+				"2026-12-19 10:00 UTC",
 				"General discussion",
 				"Reviews",
 				"@bob",
@@ -1087,7 +1089,14 @@ test("comment preview shows explicit empty and truncated states", async () => {
 		}
 	});
 	await runCase({ counts: TRUNCATED_COUNTS }, async (setup) => {
-		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const card = await pollFor(
+			setup,
+			(text) => text.includes("Example smoke PR") && text.includes("1+ unresolved / 377 total"),
+		);
+		assert.ok(
+			card.includes("1+ unresolved / 377 total"),
+			"capped threads mark unresolved lower bound",
+		);
 		const harness = setup.__harness;
 		const at = findTextExact(setup.captureSpans(), "377 total comments");
 		assert.ok(at, "truncated total count must be visible");
@@ -1109,6 +1118,52 @@ test("comment preview shows explicit empty and truncated states", async () => {
 			]) {
 				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
 			}
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("comment counts wrap at narrow sidebar widths", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		setup.resize(24, 40);
+		const frame = await pollFor(
+			setup,
+			(text) => text.includes("1 unresolved") && text.includes("5 total comments"),
+		);
+		assert.ok(frame.includes("1 unresolved"), "unresolved target remains visible");
+		assert.ok(frame.includes("5 total comments"), "total target wraps instead of clipping");
+	});
+});
+
+test("comment preview commands open dialogs from the keyboard layer", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const commands = harness.layers[0].commands;
+		const unresolved = commands.find((command) => command.id === "pr-sidebar.preview-unresolved");
+		const all = commands.find((command) => command.id === "pr-sidebar.preview-all");
+		assert.ok(unresolved, "unresolved preview command must be registered");
+		assert.ok(all, "all-comments preview command must be registered");
+		assert.equal(unresolved.enabled(), true);
+		assert.equal(all.enabled(), true);
+		unresolved.run();
+		assert.equal(harness.dialog.opens.length, 1);
+		let dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("Unresolved root"));
+			assert.ok(frame.includes("Unresolved review threads"));
+			assert.ok(!frame.includes("General discussion"));
+		} finally {
+			await dialogSetup.dispose();
+		}
+		all.run();
+		assert.equal(harness.dialog.opens.length, 2);
+		dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("General discussion"));
+			assert.ok(frame.includes("All comments"));
 		} finally {
 			await dialogSetup.dispose();
 		}

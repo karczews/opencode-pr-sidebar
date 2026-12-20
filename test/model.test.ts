@@ -39,6 +39,7 @@ import {
 	summarizeChecks,
 	summarizeReview,
 	type Tone,
+	unresolvedCountLabel,
 } from "../model.ts";
 
 test("run resolves with stdout", async () => {
@@ -706,6 +707,48 @@ test("commentPreviewMarkdown sanitizes bodies and formats timestamps", () => {
 	assert.equal(formatPreviewTimestamp(""), "unknown");
 });
 
+test("commentPreviewMarkdown closes unclosed code fences before later entries", () => {
+	const preview: CommentPreview = {
+		comments: [
+			{ author: "a", createdAt: "2026-12-19T10:00:00Z", body: "```ts\nconst x = 1" },
+			{ author: "b", createdAt: "2026-12-19T10:05:00Z", body: "~~~\nstill open" },
+		],
+		reviews: [],
+		threads: [],
+		totals: { comments: 2, reviews: 0, threads: 0 },
+	};
+	const all = commentPreviewMarkdown(preview, "all");
+	assert.ok(all.includes("```ts\nconst x = 1\n```\n\n### @b"));
+	assert.ok(all.includes("~~~\nstill open\n~~~"));
+	const closed = commentPreviewMarkdown(
+		{
+			...preview,
+			comments: [
+				{
+					author: "a",
+					createdAt: "2026-12-19T10:00:00Z",
+					body: "```js\nconst ok = true\n```",
+				},
+			],
+			totals: { comments: 1, reviews: 0, threads: 0 },
+		},
+		"all",
+	);
+	assert.equal((closed.match(/```/g) ?? []).length, 2, "closed fences are unchanged");
+});
+
+test("unresolvedCountLabel marks capped review-thread pages as a lower bound", () => {
+	assert.equal(
+		unresolvedCountLabel({ unresolvedThreads: 1, preview: previewFixture() }),
+		"1 unresolved",
+	);
+	const capped: CommentPreview = {
+		...previewFixture(),
+		totals: { comments: 1, reviews: 2, threads: 120 },
+	};
+	assert.equal(unresolvedCountLabel({ unresolvedThreads: 1, preview: capped }), "1+ unresolved");
+});
+
 test("countsQuery validates the PR number and fetches capped preview fields", () => {
 	assert.throws(() => countsQuery({ owner: "o", repo: "r", number: 0 }));
 	const query = countsQuery({ owner: "o", repo: "r", number: 42 });
@@ -771,6 +814,67 @@ test("fetch helpers use the locked argv shapes", async () => {
 	const query = counts.args[counts.args.length - 1];
 	assert.ok(query);
 	assert.match(query, /^query=query \{\s*repository\(owner: "o", name: "r"\)/);
+});
+
+test("fetchCounts retries with reduced preview pages when output overflows", async () => {
+	const calls: { file: string; args: string[]; maxBuffer?: number }[] = [];
+	let attempt = 0;
+	const execute: Execute = async (file, args, options) => {
+		calls.push({ file, args, maxBuffer: options?.maxBuffer });
+		attempt++;
+		if (attempt === 1) {
+			throw Object.assign(new Error("stdout maxBuffer length exceeded"), {
+				code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+			});
+		}
+		return "{}";
+	};
+	const result = await fetchCounts(
+		{ owner: "o", repo: "r", number: 9 },
+		"/repo",
+		new AbortController().signal,
+		execute,
+	);
+	assert.equal(result, "{}");
+	assert.equal(calls.length, 2);
+	const fullQuery = calls[0]?.args.at(-1) ?? "";
+	const fallbackQuery = calls[1]?.args.at(-1) ?? "";
+	assert.match(fullQuery, new RegExp(`comments\\(first: ${COMMENT_PAGE_SIZE}\\)`));
+	assert.match(fallbackQuery, /reviews\(first: 1\)/);
+	assert.match(fallbackQuery, new RegExp(`reviewThreads\\(first: ${THREAD_PAGE_SIZE}\\)`));
+	assert.equal(
+		(fallbackQuery.match(/comments\(first: 1\)/g) ?? []).length,
+		2,
+		"top-level and thread comment pages drop to one",
+	);
+	assert.equal(calls[1]?.file, "gh");
+	assert.ok((calls[1]?.maxBuffer ?? 0) >= 32 * 1024 * 1024);
+});
+
+test("fetchCounts does not retry other failures or aborted requests", async () => {
+	let calls = 0;
+	const signal = new AbortController().signal;
+	const failing: Execute = async () => {
+		calls++;
+		throw new Error("network down");
+	};
+	await assert.rejects(
+		fetchCounts({ owner: "o", repo: "r", number: 9 }, "/repo", signal, failing),
+		/network down/,
+	);
+	assert.equal(calls, 1);
+	const aborted = new AbortController();
+	aborted.abort();
+	const overflow: Execute = async () => {
+		calls++;
+		throw Object.assign(new Error("stdout maxBuffer length exceeded"), {
+			code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+		});
+	};
+	await assert.rejects(
+		fetchCounts({ owner: "o", repo: "r", number: 9 }, "/repo", aborted.signal, overflow),
+	);
+	assert.equal(calls, 2, "aborted overflow must not retry");
 });
 
 test("detectRepo resolves this repository and rejects non-repositories", async () => {

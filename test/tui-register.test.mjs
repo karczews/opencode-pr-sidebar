@@ -163,7 +163,13 @@ test("setup() claims the sidebar slot, palette commands, and lifecycle events", 
 		assert.equal(layers[0].mode, "global");
 		assert.deepEqual(
 			layers[0].commands.map((command) => command.id),
-			["pr-sidebar.open", "pr-sidebar.copy", "pr-sidebar.refresh"],
+			[
+				"pr-sidebar.open",
+				"pr-sidebar.copy",
+				"pr-sidebar.preview-unresolved",
+				"pr-sidebar.preview-all",
+				"pr-sidebar.refresh",
+			],
 		);
 		assert.ok(
 			layers[0].commands.every((command) => command.palette === true),

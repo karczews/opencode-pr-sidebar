@@ -95,7 +95,8 @@ notes.
 5. Use `Copy URL` to put the full URL on the clipboard.
 6. Use `Refresh` to update immediately; otherwise the card keeps itself current.
 7. Click the header to collapse or expand the card. `ctrl+p` exposes the same
-   actions as `PR: Open on GitHub`, `PR: Copy URL`, and `PR: Refresh status`.
+   actions as `PR: Open on GitHub`, `PR: Copy URL`, `PR: Preview unresolved comments`,
+   `PR: Preview all comments`, and `PR: Refresh status`.
 
 If the branch has no open pull request, the card shows `No active pull request`.
 A merged or closed pull request is cleared on the next successful refresh and is

@@ -26,6 +26,7 @@ import {
 	type Snapshot,
 	summarize,
 	type Tone,
+	unresolvedCountLabel,
 } from "./model.ts";
 
 const POLL_MS = 5000;
@@ -301,9 +302,9 @@ function PrCard(props: {
 					+{props.pr.additions.toLocaleString()} / -{props.pr.deletions.toLocaleString()} /{" "}
 					{props.pr.changedFiles} files
 				</text>
-				<box flexDirection="row">
+				<box flexDirection="row" flexWrap="wrap">
 					<CountTarget
-						label={`${props.pr.unresolvedThreads} unresolved`}
+						label={unresolvedCountLabel(props.pr)}
 						theme={props.theme}
 						onPress={() => props.onPreview("unresolved")}
 					/>
@@ -498,6 +499,22 @@ export default Plugin.define({
 					palette: true,
 					enabled: () => Boolean(pr()),
 					run: () => void copy(),
+				},
+				{
+					id: "pr-sidebar.preview-unresolved",
+					title: "PR: Preview unresolved comments",
+					group: "Pull Request",
+					palette: true,
+					enabled: () => Boolean(pr()),
+					run: () => openCommentPreview("unresolved"),
+				},
+				{
+					id: "pr-sidebar.preview-all",
+					title: "PR: Preview all comments",
+					group: "Pull Request",
+					palette: true,
+					enabled: () => Boolean(pr()),
+					run: () => openCommentPreview("all"),
 				},
 				{
 					id: "pr-sidebar.refresh",
