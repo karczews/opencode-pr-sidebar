@@ -178,6 +178,7 @@ function setupWorktree({
 	gh = "ok",
 	pr = {},
 	counts = COUNTS,
+	details = null,
 	trackedRepo = null,
 	trackedRemoteUrl = null,
 } = {}) {
@@ -235,6 +236,7 @@ function setupWorktree({
 			'       if [ "$2" != "list" ]; then echo "unexpected gh pr invocation: $*" >&2; exit 1; fi',
 			`       cat ${join(dir, "pr.json")}; exit 0`,
 			"     fi",
+			`     case "$*" in *"commits(last: 1)"*) cat ${join(dir, "detail.json")}; exit 0;; esac`,
 			`     cat ${join(dir, "counts.json")}; exit 0;;`,
 			"esac",
 		].join("\n");
@@ -242,6 +244,7 @@ function setupWorktree({
 
 		writeFileSync(join(dir, "pr.json"), JSON.stringify([{ ...PR_VIEW, ...pr }]));
 		writeFileSync(join(dir, "counts.json"), JSON.stringify(counts));
+		writeFileSync(join(dir, "detail.json"), JSON.stringify(details ?? {}));
 	}
 	return { dir, repoDir, bin };
 }
@@ -1492,6 +1495,110 @@ const MIXED_ROLLUP = [
 	{ __typename: "CheckRun", name: "mystery", status: "COMPLETED", conclusion: "WEIRD" },
 ];
 
+const FAILURE_DETAIL_ROLLUP = [
+	{
+		__typename: "CheckRun",
+		name: "build",
+		status: "COMPLETED",
+		conclusion: "SUCCESS",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/111/job/1",
+	},
+	{
+		__typename: "CheckRun",
+		name: "lint",
+		workflowName: "CI",
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		startedAt: "2026-12-19T10:00:00Z",
+		completedAt: "2026-12-19T10:12:00Z",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
+	},
+	{
+		__typename: "CheckRun",
+		name: "test",
+		status: "IN_PROGRESS",
+		conclusion: null,
+	},
+	{
+		__typename: "StatusContext",
+		context: "ci/external",
+		state: "ERROR",
+		targetUrl: "https://status.example.com/builds/9",
+	},
+];
+
+function checkDetailPayload(nodes) {
+	return {
+		data: {
+			repository: {
+				pullRequest: {
+					commits: {
+						nodes: [
+							{
+								commit: {
+									statusCheckRollup: {
+										contexts: { nodes },
+									},
+								},
+							},
+						],
+					},
+				},
+			},
+		},
+	};
+}
+
+const LINT_DETAIL_NODE = {
+	__typename: "CheckRun",
+	databaseId: 2,
+	detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
+	annotations: {
+		totalCount: 5,
+		nodes: [
+			{
+				annotationLevel: "FAILURE",
+				title: "",
+				message: "Process completed with exit code 1.",
+				path: ".github/workflows/ci.yml",
+			},
+			{
+				annotationLevel: "WARNING",
+				title: "Slow",
+				message: "Second line warning",
+				path: "src/app.ts",
+			},
+		],
+	},
+	steps: {
+		nodes: [
+			{ name: "Set up job", conclusion: "SUCCESS", number: 1 },
+			{ name: "Run checks", conclusion: "FAILURE", number: 5 },
+		],
+	},
+};
+
+const FAILURE_DETAILS = checkDetailPayload([
+	LINT_DETAIL_NODE,
+	{
+		__typename: "CheckRun",
+		databaseId: 1,
+		detailsUrl: "https://github.com/owner/repo/actions/runs/111/job/1",
+		annotations: {
+			totalCount: 1,
+			nodes: [
+				{
+					annotationLevel: "WARNING",
+					title: "",
+					message: "passed warning must not show",
+					path: "src/passed.ts",
+				},
+			],
+		},
+		steps: { nodes: [{ name: "Passed step", conclusion: "SUCCESS", number: 1 }] },
+	},
+]);
+
 test("check counts are distinct hoverable left-click targets without layout shift", async () => {
 	await runCase({}, async (setup) => {
 		await pollFor(setup, (text) => text.includes("Example smoke PR"));
@@ -2049,4 +2156,253 @@ test("checks preview renders each run target as a clickable link", async () => {
 			}
 		}
 	});
+});
+
+test("checks preview shows failure gloss, annotations, and failed step for failed rows", async () => {
+	const rollupWithTimeout = [
+		...FAILURE_DETAIL_ROLLUP,
+		{
+			__typename: "CheckRun",
+			name: "nightly",
+			workflowName: "CI",
+			status: "COMPLETED",
+			conclusion: "TIMED_OUT",
+			startedAt: "2026-12-19T10:00:00Z",
+			completedAt: "2026-12-19T11:02:00Z",
+			detailsUrl: "https://github.com/owner/repo/actions/runs/444/job/4",
+		},
+	];
+	await runCase(
+		{ pr: { statusCheckRollup: rollupWithTimeout }, details: FAILURE_DETAILS },
+		async (setup) => {
+			await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			const at = findTextExact(setup.captureSpans(), "3 failed");
+			assert.ok(at, "failed count must be visible");
+			await setup.mockMouse.click(at.x, at.y, 0);
+			await setup.flush();
+			const dialogSetup = await renderDialog(setup.__harness);
+			try {
+				const frame = await pollFor(dialogSetup, (text) => text.includes("Step failed:"));
+				for (const expected of [
+					"Failed checks",
+					"lint",
+					"FAILURE",
+					"CI · failed · 12m",
+					"CI · timed out after 1h 2m",
+					"FAILURE · .github/workflows/ci.yml — Process completed with exit code 1.",
+					"WARNING · src/app.ts — Slow — Second line warning",
+					"+3 more annotations",
+					"Step failed: Run checks",
+					"runs/222/job/2",
+					"ci/external",
+					"error",
+				]) {
+					assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+				}
+				for (const absent of ["runs/111", "SUCCESS", "passed warning must not show"]) {
+					assert.ok(!frame.includes(absent), `must omit ${JSON.stringify(absent)}`);
+				}
+			} finally {
+				await dialogSetup.dispose();
+			}
+			const labelAt = findTextExact(setup.captureSpans(), "Checks:");
+			assert.ok(labelAt, "label must be visible");
+			await setup.mockMouse.click(labelAt.x, labelAt.y, 0);
+			await setup.flush();
+			const groupedSetup = await renderDialog(setup.__harness);
+			try {
+				const frame = await pollFor(groupedSetup, (text) => text.includes("Step failed:"));
+				for (const expected of [
+					"All checks",
+					"Passed (1)",
+					"Failed (3)",
+					"build",
+					"CI · failed · 12m",
+					"CI · timed out after 1h 2m",
+					"Step failed: Run checks",
+					"+3 more annotations",
+				]) {
+					assert.ok(frame.includes(expected), `grouped missing ${JSON.stringify(expected)}`);
+				}
+				assert.ok(
+					!frame.includes("passed warning must not show"),
+					"passed rows show no annotation detail in grouped view",
+				);
+			} finally {
+				await groupedSetup.dispose();
+			}
+		},
+	);
+});
+
+test("checks preview degrades to gloss-only rows without detail and renders hostile detail inertly", async () => {
+	await runCase({ pr: { statusCheckRollup: FAILURE_DETAIL_ROLLUP } }, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const at = findTextExact(setup.captureSpans(), "2 failed");
+		assert.ok(at, "failed count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const dialogSetup = await renderDialog(setup.__harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("CI · failed · 12m"));
+			assert.ok(
+				frame.includes("CI · failed · 12m"),
+				"degraded row still shows its gloss (pollFor timeout must not pass silently)",
+			);
+			assert.ok(frame.includes("lint"), "degraded row keeps its name");
+			assert.ok(frame.includes("FAILURE"), "degraded row keeps raw tokens");
+			assert.ok(!frame.includes("Step failed:"), "degraded row invents no step");
+			assert.ok(
+				!frame.includes("Process completed with exit code 1."),
+				"degraded row invents no annotations",
+			);
+			assert.ok(!frame.includes("STALE"), "missing detail must not mark the preview stale");
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+	const bell = String.fromCharCode(7);
+	const bidi = String.fromCharCode(0x20_2e);
+	const hostileRollup = FAILURE_DETAIL_ROLLUP.map((entry) =>
+		entry.name === "lint" ? { ...entry, workflowName: `CI${bell} Actions${bidi}` } : entry,
+	);
+	const hostileDetails = checkDetailPayload([
+		{
+			...LINT_DETAIL_NODE,
+			annotations: {
+				totalCount: 2,
+				nodes: [
+					{
+						annotationLevel: "FAILURE",
+						title: "",
+						message: `boom${bell} <b>bold</b>${bidi} text`,
+						path: ".github",
+					},
+				],
+			},
+			steps: {
+				nodes: [{ name: `Run${bell} checks`, conclusion: "FAILURE", number: 5 }],
+			},
+		},
+	]);
+	await runCase(
+		{ pr: { statusCheckRollup: hostileRollup }, details: hostileDetails },
+		async (setup) => {
+			await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			const at = findTextExact(setup.captureSpans(), "2 failed");
+			assert.ok(at, "failed count must be visible");
+			await setup.mockMouse.click(at.x, at.y, 0);
+			await setup.flush();
+			const dialogSetup = await renderDialog(setup.__harness);
+			try {
+				const frame = await pollFor(dialogSetup, (text) => text.includes("Step failed:"));
+				assert.ok(frame.includes("boom"), "hostile message text renders as plain text");
+				assert.ok(frame.includes("CI Actions · failed · 12m"), "hostile workflow is cleaned");
+				assert.ok(!frame.includes(bell), "no bell control reaches the frame");
+				assert.ok(!frame.includes(bidi), "no bidi control reaches the frame");
+				assert.ok(frame.includes("Run checks"), "hostile step name is cleaned");
+				assert.ok(!frame.includes("+1 more annotations"), "singular overflow is not pluralized");
+				assert.ok(frame.includes("+1 more annotation"), "singular overflow note renders");
+			} finally {
+				await dialogSetup.dispose();
+			}
+		},
+	);
+});
+
+test("checks preview keeps failure detail frozen behind a refresh and wraps long annotations", async () => {
+	const longMessage = `failure ${"alpha beta gamma delta ".repeat(6)}tail`;
+	const longDetails = checkDetailPayload([
+		{
+			...LINT_DETAIL_NODE,
+			annotations: {
+				totalCount: 1,
+				nodes: [
+					{
+						annotationLevel: "FAILURE",
+						title: "",
+						message: longMessage,
+						path: ".github/workflows/ci.yml",
+					},
+				],
+			},
+		},
+	]);
+	await runCase(
+		{ pr: { statusCheckRollup: FAILURE_DETAIL_ROLLUP }, details: longDetails },
+		async (setup, { dir }) => {
+			await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			const at = findTextExact(setup.captureSpans(), "2 failed");
+			assert.ok(at, "failed count must be visible");
+			await setup.mockMouse.click(at.x, at.y, 0);
+			await setup.flush();
+			const dialogSetup = await renderDialog(setup.__harness);
+			try {
+				await pollFor(dialogSetup, (text) => text.includes("Step failed:"));
+				dialogSetup.resize(24, 60);
+				await dialogSetup.flush();
+				const narrow = await capture(dialogSetup);
+				assert.ok(
+					narrow.split("\n").every((line) => line.length <= 24),
+					"dialog frame must stay within the resized width",
+				);
+				assert.ok(narrow.includes("failure"), "long annotation starts on the narrow frame");
+				assert.ok(narrow.includes("tail"), "long annotation wraps instead of truncating away");
+				dialogSetup.resize(100, 60);
+				await dialogSetup.flush();
+				writeFileSync(
+					join(dir, "detail.json"),
+					JSON.stringify(
+						checkDetailPayload([
+							{
+								...LINT_DETAIL_NODE,
+								steps: {
+									nodes: [{ name: "Changed step", conclusion: "FAILURE", number: 5 }],
+								},
+							},
+						]),
+					),
+				);
+				const refresh = findButton(setup.captureSpans(), "Refresh");
+				assert.ok(refresh, "Refresh button must be visible");
+				const before = ghCalls(dir).filter((line) => line.includes("commits(last: 1)")).length;
+				await setup.mockMouse.click(refresh.x, refresh.y, 0);
+				await pollFor(
+					setup,
+					() => ghCalls(dir).filter((line) => line.includes("commits(last: 1)")).length > before,
+				);
+				await pollFor(setup, (text) => text.includes("Example smoke PR"));
+				await dialogSetup.flush();
+				const frozen = await capture(dialogSetup);
+				assert.ok(
+					frozen.includes("Step failed: Run checks"),
+					"open dialog keeps its snapshot step",
+				);
+				assert.ok(!frozen.includes("Changed step"), "refresh must not rewrite open detail");
+				// The gh call starting is not the snapshot publishing; let the refresh settle
+				// so the reopened preview captures the refreshed snapshot, not the old one.
+				await settle(setup, 1500);
+				assert.ok(
+					ghCalls(dir).filter((line) => line.includes("commits(last: 1)")).length > before,
+					"refresh must have fetched check detail again before reopening",
+				);
+				const againAt = findTextExact(setup.captureSpans(), "2 failed");
+				assert.ok(againAt, "failed count must be visible after refresh");
+				await setup.mockMouse.click(againAt.x, againAt.y, 0);
+				await setup.flush();
+				const reopened = await renderDialog(setup.__harness);
+				try {
+					const frame = await pollFor(reopened, (text) => text.includes("Changed step"));
+					assert.ok(
+						frame.includes("Step failed: Changed step"),
+						"next preview shows refreshed detail",
+					);
+				} finally {
+					await reopened.dispose();
+				}
+			} finally {
+				await dialogSetup.dispose();
+			}
+		},
+	);
 });
