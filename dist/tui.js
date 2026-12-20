@@ -522,7 +522,7 @@ export default Plugin.define({
       }
       const snapshot = state();
       const content = commentPreviewMarkdown(value.preview, mode);
-      const freshness = `PR #${value.number} ${clean(value.title)} · Checked ${ageOf(snapshot.fetchedAt, snapshot.now)}`;
+      const freshness = `PR #${value.number} ${clean(value.title)} · Checked ${ageOf(snapshot.fetchedAt)}`;
       const stale = snapshot.error !== "";
       const meta = stale ? `${freshness} · STALE: ${snapshot.error}` : freshness;
       context.renderer.clearSelection();

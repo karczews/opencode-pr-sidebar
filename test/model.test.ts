@@ -757,6 +757,35 @@ test("commentPreviewMarkdown preserves balanced fences inside list items", () =>
 	assert.equal((all.match(/```/g) ?? []).length, 2);
 });
 
+test("commentPreviewMarkdown keeps container-prefixed lines inside top-level fences", () => {
+	for (const line of ["- ```", "> ```"]) {
+		const body = `\`\`\`\n${line}\ncode\n\`\`\``;
+		const preview: CommentPreview = {
+			comments: [{ author: "a", createdAt: "2026-12-19T10:00:00Z", body }],
+			reviews: [],
+			threads: [],
+			totals: { comments: 1, reviews: 0, threads: 0 },
+		};
+		const all = commentPreviewMarkdown(preview, "all");
+		assert.ok(all.includes(body), `body must stay unchanged for ${line}`);
+		assert.equal(
+			(all.match(/```/g) ?? []).length,
+			3,
+			`container-prefixed line must not close a top-level fence for ${line}`,
+		);
+	}
+	const quoted = "> ```\n> code\n> ```";
+	const preview: CommentPreview = {
+		comments: [{ author: "a", createdAt: "2026-12-19T10:00:00Z", body: quoted }],
+		reviews: [],
+		threads: [],
+		totals: { comments: 1, reviews: 0, threads: 0 },
+	};
+	const all = commentPreviewMarkdown(preview, "all");
+	assert.ok(all.includes(quoted));
+	assert.equal((all.match(/```/g) ?? []).length, 2);
+});
+
 test("unresolvedCountLabel marks capped review-thread pages as a lower bound", () => {
 	assert.equal(
 		unresolvedCountLabel({ unresolvedThreads: 1, preview: previewFixture() }),

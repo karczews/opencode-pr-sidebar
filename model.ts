@@ -800,21 +800,33 @@ export function formatPreviewTimestamp(value: string): string {
 	return `${year}-${month}-${day} ${hours}:${minutes} UTC`;
 }
 
-type OpenFence = { char: string; length: number };
+type FenceContext = { quotes: number; lists: number };
+type OpenFence = { char: string; length: number; context: FenceContext };
 
-function stripFenceContainers(line: string): string {
+function parseFencePrefix(line: string): { context: FenceContext; remainder: string } {
 	let value = line;
+	let quotes = 0;
+	let lists = 0;
 	for (;;) {
-		const next = value.replace(/^[ \t]*>[ \t]?/, "").replace(/^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/, "");
-		if (next === value) {
-			return value;
+		const quote = /^[ \t]*>[ \t]?/.exec(value);
+		if (quote) {
+			quotes++;
+			value = value.slice(quote[0].length);
+			continue;
 		}
-		value = next;
+		const list = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+/.exec(value);
+		if (list) {
+			lists++;
+			value = value.slice(list[0].length);
+			continue;
+		}
+		return { context: { quotes, lists }, remainder: value };
 	}
 }
 
 function openFenceOn(line: string): OpenFence | undefined {
-	const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(stripFenceContainers(line));
+	const { context, remainder } = parseFencePrefix(line);
+	const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(remainder);
 	const marker = match?.[1];
 	const char = marker?.[0];
 	if (!marker || !char) {
@@ -823,13 +835,18 @@ function openFenceOn(line: string): OpenFence | undefined {
 	if (char === "`" && (match?.[2] ?? "").includes("`")) {
 		return undefined;
 	}
-	return { char, length: marker.length };
+	return { char, length: marker.length, context };
 }
 
 function closesFence(line: string, fence: OpenFence): boolean {
-	const stripped = stripFenceContainers(line)
-		.replace(/^ {0,3}/, "")
-		.trimEnd();
+	const { context, remainder } = parseFencePrefix(line);
+	if (context.quotes !== fence.context.quotes) {
+		return false;
+	}
+	if (context.lists !== fence.context.lists && !(context.lists === 0 && fence.context.lists > 0)) {
+		return false;
+	}
+	const stripped = remainder.replace(/^ {0,3}/, "").trimEnd();
 	return stripped.length >= fence.length && [...stripped].every((part) => part === fence.char);
 }
 
