@@ -12,7 +12,7 @@ import { Plugin } from "opentui:runtime-module:%40opencode%2Fplugin%2Ftui";
 import { useRenderer, useTerminalDimensions } from "opentui:runtime-module:%40opentui%2Fsolid";
 import { CodeRenderable, SyntaxStyle, TextAttributes, isRenderable } from "opentui:runtime-module:%40opentui%2Fcore";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "opentui:runtime-module:solid-js";
-import { ageOf, checksLineOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, MERGE_TONE, openBrowser, summarize, unresolvedCountLabel } from "./model.js";
+import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkLinkOf, checkNameOf, checkOutcomeOf, checksByStatus, checksLineOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, MERGE_TONE, openBrowser, summarize, unresolvedCountLabel } from "./model.js";
 const POLL_MS = 5000;
 const PREVIEW_TITLES = {
   unresolved: "Unresolved review threads",
@@ -95,7 +95,7 @@ function CountTarget(props) {
     });
     _$insert(_el$4, () => props.label);
     _$effect(_p$ => {
-      var _v$3 = over() ? props.theme.markdown.link : props.theme.text.muted,
+      var _v$3 = over() ? props.theme.markdown.link : props.fg ?? props.theme.text.muted,
         _v$4 = over() ? TextAttributes.UNDERLINE : undefined;
       _v$3 !== _p$.e && (_p$.e = _$setProp(_el$4, "fg", _v$3, _p$.e));
       _v$4 !== _p$.t && (_p$.t = _$setProp(_el$4, "attributes", _v$4, _p$.t));
@@ -175,12 +175,10 @@ function updateMarkdownCode(renderable, syntaxStyle) {
     }
   }
 }
-function CommentPreviewDialog(props) {
+function PreviewDialogShell(props) {
   const dims = useTerminalDimensions();
-  const scene = useRenderer();
   const theme = () => props.theme();
   const background = () => theme().surface("dialog").background.base;
-  let markdownView;
   const close = () => {
     props.context.renderer.clearSelection();
     props.context.ui.dialog.clear();
@@ -193,16 +191,6 @@ function CommentPreviewDialog(props) {
       run: close
     }]
   }));
-  const syntaxStyle = createMemo(() => SyntaxStyle.fromStyles(markdownSyntaxStyles(theme(), background()), scene.nativeScene));
-  createEffect(previous => {
-    const style = syntaxStyle();
-    if (markdownView) {
-      updateMarkdownCode(markdownView, style);
-    }
-    previous?.destroy();
-    return style;
-  }, undefined);
-  onCleanup(() => syntaxStyle().destroy());
   return (() => {
     var _el$5 = _$createElement("box"),
       _el$6 = _$createElement("box"),
@@ -213,8 +201,7 @@ function CommentPreviewDialog(props) {
       _el$1 = _$createElement("text"),
       _el$10 = _$createElement("u"),
       _el$12 = _$createElement("text"),
-      _el$13 = _$createElement("scrollbox"),
-      _el$14 = _$createElement("markdown");
+      _el$13 = _$createElement("scrollbox");
     _$insertNode(_el$5, _el$6);
     _$insertNode(_el$5, _el$13);
     _$setProp(_el$5, "flexDirection", "column");
@@ -245,7 +232,6 @@ function CommentPreviewDialog(props) {
     _$insertNode(_el$1, _el$10);
     _$insertNode(_el$10, _$createTextNode(`Close (esc)`));
     _$insert(_el$12, () => props.meta);
-    _$insertNode(_el$13, _el$14);
     _$use(scrollbox => {
       scrollbox.verticalScrollBar.resetVisibilityControl();
       scrollbox.horizontalScrollBar.resetVisibilityControl();
@@ -255,95 +241,261 @@ function CommentPreviewDialog(props) {
     _$setProp(_el$13, "minHeight", 0);
     _$setProp(_el$13, "paddingRight", 1);
     _$setProp(_el$13, "scrollX", false);
-    _$use(renderable => {
-      markdownView = renderable;
-      updateMarkdownCode(renderable, syntaxStyle());
-    }, _el$14);
-    _$setProp(_el$14, "width", "100%");
-    _$setProp(_el$14, "tableOptions", {
-      wrapMode: "char"
-    });
+    _$insert(_el$13, () => props.children);
     _$effect(_p$ => {
       var _v$5 = Math.max(1, dims().height - 4),
         _v$6 = background(),
         _v$7 = theme().text.base,
         _v$8 = theme().markdown.link,
-        _v$9 = props.stale ? theme().text.feedback.warning.base : theme().text.muted,
-        _v$0 = props.content,
-        _v$1 = syntaxStyle(),
-        _v$10 = theme().markdown.text,
-        _v$11 = background();
+        _v$9 = props.stale ? theme().text.feedback.warning.base : theme().text.muted;
       _v$5 !== _p$.e && (_p$.e = _$setProp(_el$5, "height", _v$5, _p$.e));
       _v$6 !== _p$.t && (_p$.t = _$setProp(_el$5, "backgroundColor", _v$6, _p$.t));
       _v$7 !== _p$.a && (_p$.a = _$setProp(_el$8, "fg", _v$7, _p$.a));
       _v$8 !== _p$.o && (_p$.o = _$setProp(_el$1, "fg", _v$8, _p$.o));
       _v$9 !== _p$.i && (_p$.i = _$setProp(_el$12, "fg", _v$9, _p$.i));
-      _v$0 !== _p$.n && (_p$.n = _$setProp(_el$14, "content", _v$0, _p$.n));
-      _v$1 !== _p$.s && (_p$.s = _$setProp(_el$14, "syntaxStyle", _v$1, _p$.s));
-      _v$10 !== _p$.h && (_p$.h = _$setProp(_el$14, "fg", _v$10, _p$.h));
-      _v$11 !== _p$.r && (_p$.r = _$setProp(_el$14, "bg", _v$11, _p$.r));
       return _p$;
     }, {
       e: undefined,
       t: undefined,
       a: undefined,
       o: undefined,
-      i: undefined,
-      n: undefined,
-      s: undefined,
-      h: undefined,
-      r: undefined
+      i: undefined
     });
     return _el$5;
   })();
+}
+function CommentPreviewDialog(props) {
+  const scene = useRenderer();
+  const theme = () => props.theme();
+  const background = () => theme().surface("dialog").background.base;
+  let markdownView;
+  const syntaxStyle = createMemo(() => SyntaxStyle.fromStyles(markdownSyntaxStyles(theme(), background()), scene.nativeScene));
+  createEffect(previous => {
+    const style = syntaxStyle();
+    if (markdownView) {
+      updateMarkdownCode(markdownView, style);
+    }
+    previous?.destroy();
+    return style;
+  }, undefined);
+  onCleanup(() => syntaxStyle().destroy());
+  return _$createComponent(PreviewDialogShell, {
+    get context() {
+      return props.context;
+    },
+    get title() {
+      return props.title;
+    },
+    get meta() {
+      return props.meta;
+    },
+    get stale() {
+      return props.stale;
+    },
+    get theme() {
+      return props.theme;
+    },
+    get children() {
+      var _el$14 = _$createElement("markdown");
+      _$use(renderable => {
+        markdownView = renderable;
+        updateMarkdownCode(renderable, syntaxStyle());
+      }, _el$14);
+      _$setProp(_el$14, "width", "100%");
+      _$setProp(_el$14, "tableOptions", {
+        wrapMode: "char"
+      });
+      _$effect(_p$ => {
+        var _v$0 = props.content,
+          _v$1 = syntaxStyle(),
+          _v$10 = theme().markdown.text,
+          _v$11 = background();
+        _v$0 !== _p$.e && (_p$.e = _$setProp(_el$14, "content", _v$0, _p$.e));
+        _v$1 !== _p$.t && (_p$.t = _$setProp(_el$14, "syntaxStyle", _v$1, _p$.t));
+        _v$10 !== _p$.a && (_p$.a = _$setProp(_el$14, "fg", _v$10, _p$.a));
+        _v$11 !== _p$.o && (_p$.o = _$setProp(_el$14, "bg", _v$11, _p$.o));
+        return _p$;
+      }, {
+        e: undefined,
+        t: undefined,
+        a: undefined,
+        o: undefined
+      });
+      return _el$14;
+    }
+  });
+}
+function CheckRow(props) {
+  const target = checkLinkOf(props.check);
+  const outcome = () => checkOutcomeOf(props.check);
+  return (() => {
+    var _el$15 = _$createElement("box"),
+      _el$16 = _$createElement("box"),
+      _el$17 = _$createElement("text");
+    _$insertNode(_el$15, _el$16);
+    _$setProp(_el$15, "flexDirection", "column");
+    _$setProp(_el$15, "flexShrink", 0);
+    _$setProp(_el$15, "paddingBottom", 1);
+    _$insertNode(_el$16, _el$17);
+    _$setProp(_el$16, "flexDirection", "row");
+    _$setProp(_el$16, "flexWrap", "wrap");
+    _$setProp(_el$16, "gap", 1);
+    _$insert(_el$17, () => checkNameOf(props.check));
+    _$insert(_el$16, (() => {
+      var _c$ = _$memo(() => !!outcome());
+      return () => _c$() ? (() => {
+        var _el$18 = _$createElement("text");
+        _$insert(_el$18, outcome);
+        _$effect(_$p => _$setProp(_el$18, "fg", props.theme.text.muted, _$p));
+        return _el$18;
+      })() : null;
+    })(), null);
+    _$insert(_el$15, target ? (() => {
+      var _el$19 = _$createElement("box"),
+        _el$20 = _$createElement("text"),
+        _el$21 = _$createElement("a"),
+        _el$22 = _$createElement("u");
+      _$insertNode(_el$19, _el$20);
+      _$setProp(_el$19, "flexDirection", "row");
+      _$setProp(_el$19, "flexWrap", "wrap");
+      _$insertNode(_el$20, _el$21);
+      _$setProp(_el$20, "flexShrink", 1);
+      _$setProp(_el$20, "onMouseUp", event => {
+        if (event.button !== 0) {
+          return;
+        }
+        event.stopPropagation();
+        props.onOpenCheck(target);
+      });
+      _$insertNode(_el$21, _el$22);
+      _$setProp(_el$21, "href", target);
+      _$insert(_el$22, target);
+      _$effect(_$p => _$setProp(_el$20, "fg", props.theme.markdown.link, _$p));
+      return _el$19;
+    })() : null, null);
+    _$effect(_$p => _$setProp(_el$17, "fg", props.theme.text.base, _$p));
+    return _el$15;
+  })();
+}
+function ChecksPreviewDialog(props) {
+  const theme = () => props.theme();
+  const filtered = () => !props.grouped;
+  const emptyMessage = () => filtered() ? `No ${props.sections[0]?.status} checks.` : "No checks reported";
+  const hasRows = () => props.sections.some(section => section.checks.length > 0);
+  return _$createComponent(PreviewDialogShell, {
+    get context() {
+      return props.context;
+    },
+    get title() {
+      return props.title;
+    },
+    get meta() {
+      return props.meta;
+    },
+    get stale() {
+      return props.stale;
+    },
+    get theme() {
+      return props.theme;
+    },
+    get children() {
+      return _$memo(() => !!hasRows())() ? (() => {
+        var _el$23 = _$createElement("box");
+        _$setProp(_el$23, "flexDirection", "column");
+        _$setProp(_el$23, "width", "100%");
+        _$insert(_el$23, () => props.sections.map(section => (() => {
+          var _el$24 = _$createElement("box");
+          _$setProp(_el$24, "flexDirection", "column");
+          _$setProp(_el$24, "flexShrink", 0);
+          _$insert(_el$24, (() => {
+            var _c$2 = _$memo(() => !!filtered());
+            return () => _c$2() ? null : (() => {
+              var _el$25 = _$createElement("box"),
+                _el$26 = _$createElement("text"),
+                _el$27 = _$createElement("b"),
+                _el$28 = _$createTextNode(` (`),
+                _el$29 = _$createTextNode(`)`);
+              _$insertNode(_el$25, _el$26);
+              _$setProp(_el$25, "flexDirection", "column");
+              _$setProp(_el$25, "flexShrink", 0);
+              _$setProp(_el$25, "paddingBottom", 1);
+              _$insertNode(_el$26, _el$27);
+              _$insertNode(_el$27, _el$28);
+              _$insertNode(_el$27, _el$29);
+              _$insert(_el$27, () => CHECK_STATUS_LABELS[section.status], _el$28);
+              _$insert(_el$27, () => section.checks.length, _el$29);
+              _$effect(_$p => _$setProp(_el$26, "fg", section.status === "failed" ? theme().text.feedback.warning.base : theme().text.base, _$p));
+              return _el$25;
+            })();
+          })(), null);
+          _$insert(_el$24, () => section.checks.map(check => _$createComponent(CheckRow, {
+            check: check,
+            get theme() {
+              return theme();
+            },
+            get onOpenCheck() {
+              return props.onOpenCheck;
+            }
+          })), null);
+          return _el$24;
+        })()));
+        return _el$23;
+      })() : (() => {
+        var _el$30 = _$createElement("text");
+        _$insert(_el$30, emptyMessage);
+        _$effect(_$p => _$setProp(_el$30, "fg", theme().text.muted, _$p));
+        return _el$30;
+      })();
+    }
+  });
 }
 function PrCard(props) {
   // One memoized summary per card: the merge, review, and checks lines share it.
   const summary = createMemo(() => summarize(props.pr));
   return [(() => {
-    var _el$15 = _$createElement("box"),
-      _el$16 = _$createElement("box"),
-      _el$17 = _$createElement("text"),
-      _el$18 = _$createElement("a"),
-      _el$19 = _$createElement("u"),
-      _el$20 = _$createElement("b"),
-      _el$21 = _$createTextNode(`#`),
-      _el$22 = _$createElement("text"),
-      _el$23 = _$createElement("text"),
-      _el$24 = _$createTextNode(` -> `);
-    _$insertNode(_el$15, _el$16);
-    _$insertNode(_el$15, _el$23);
-    _$insertNode(_el$16, _el$17);
-    _$insertNode(_el$16, _el$22);
-    _$setProp(_el$16, "flexDirection", "row");
-    _$setProp(_el$16, "gap", 1);
-    _$insertNode(_el$17, _el$18);
-    _$setProp(_el$17, "flexShrink", 0);
-    _$setProp(_el$17, "onMouseUp", event => {
+    var _el$31 = _$createElement("box"),
+      _el$32 = _$createElement("box"),
+      _el$33 = _$createElement("text"),
+      _el$34 = _$createElement("a"),
+      _el$35 = _$createElement("u"),
+      _el$36 = _$createElement("b"),
+      _el$37 = _$createTextNode(`#`),
+      _el$38 = _$createElement("text"),
+      _el$39 = _$createElement("text"),
+      _el$40 = _$createTextNode(` -> `);
+    _$insertNode(_el$31, _el$32);
+    _$insertNode(_el$31, _el$39);
+    _$insertNode(_el$32, _el$33);
+    _$insertNode(_el$32, _el$38);
+    _$setProp(_el$32, "flexDirection", "row");
+    _$setProp(_el$32, "gap", 1);
+    _$insertNode(_el$33, _el$34);
+    _$setProp(_el$33, "flexShrink", 0);
+    _$setProp(_el$33, "onMouseUp", event => {
       if (event.button !== 0) {
         return;
       }
       event.stopPropagation();
       void props.onOpen();
     });
-    _$insertNode(_el$18, _el$19);
-    _$insertNode(_el$19, _el$20);
-    _$insertNode(_el$20, _el$21);
-    _$insert(_el$20, () => props.pr.number, null);
-    _$setProp(_el$22, "flexShrink", 1);
-    _$insert(_el$22, () => clean(props.pr.title));
-    _$insertNode(_el$23, _el$24);
-    _$insert(_el$23, () => clean(props.pr.headRefName), _el$24);
-    _$insert(_el$23, () => clean(props.pr.baseRefName), null);
+    _$insertNode(_el$34, _el$35);
+    _$insertNode(_el$35, _el$36);
+    _$insertNode(_el$36, _el$37);
+    _$insert(_el$36, () => props.pr.number, null);
+    _$setProp(_el$38, "flexShrink", 1);
+    _$insert(_el$38, () => clean(props.pr.title));
+    _$insertNode(_el$39, _el$40);
+    _$insert(_el$39, () => clean(props.pr.headRefName), _el$40);
+    _$insert(_el$39, () => clean(props.pr.baseRefName), null);
     _$effect(_p$ => {
       var _v$12 = props.theme.markdown.link,
         _v$13 = props.pr.url,
         _v$14 = props.theme.text.base,
         _v$15 = props.theme.text.muted;
-      _v$12 !== _p$.e && (_p$.e = _$setProp(_el$17, "fg", _v$12, _p$.e));
-      _v$13 !== _p$.t && (_p$.t = _$setProp(_el$18, "href", _v$13, _p$.t));
-      _v$14 !== _p$.a && (_p$.a = _$setProp(_el$22, "fg", _v$14, _p$.a));
-      _v$15 !== _p$.o && (_p$.o = _$setProp(_el$23, "fg", _v$15, _p$.o));
+      _v$12 !== _p$.e && (_p$.e = _$setProp(_el$33, "fg", _v$12, _p$.e));
+      _v$13 !== _p$.t && (_p$.t = _$setProp(_el$34, "href", _v$13, _p$.t));
+      _v$14 !== _p$.a && (_p$.a = _$setProp(_el$38, "fg", _v$14, _p$.a));
+      _v$15 !== _p$.o && (_p$.o = _$setProp(_el$39, "fg", _v$15, _p$.o));
       return _p$;
     }, {
       e: undefined,
@@ -351,69 +503,157 @@ function PrCard(props) {
       a: undefined,
       o: undefined
     });
-    return _el$15;
+    return _el$31;
   })(), (() => {
-    var _el$27 = _$createElement("box"),
-      _el$28 = _$createElement("text"),
-      _el$29 = _$createElement("text"),
-      _el$30 = _$createTextNode(`Review: `),
-      _el$31 = _$createElement("text"),
-      _el$32 = _$createElement("b"),
-      _el$33 = _$createElement("text");
-    _$insertNode(_el$27, _el$28);
-    _$insertNode(_el$27, _el$29);
-    _$insertNode(_el$27, _el$31);
-    _$insertNode(_el$27, _el$33);
-    _$insert(_el$28, () => summary().lifecycle);
-    _$insertNode(_el$29, _el$30);
-    _$insert(_el$29, () => summary().review, null);
-    _$insertNode(_el$31, _el$32);
-    _$insert(_el$32, () => summary().merge);
-    _$insert(_el$33, () => checksLineOf(summary().checks));
+    var _el$43 = _$createElement("box"),
+      _el$44 = _$createElement("text"),
+      _el$45 = _$createElement("text"),
+      _el$46 = _$createTextNode(`Review: `),
+      _el$47 = _$createElement("text"),
+      _el$48 = _$createElement("b");
+    _$insertNode(_el$43, _el$44);
+    _$insertNode(_el$43, _el$45);
+    _$insertNode(_el$43, _el$47);
+    _$insert(_el$44, () => summary().lifecycle);
+    _$insertNode(_el$45, _el$46);
+    _$insert(_el$45, () => summary().review, null);
+    _$insertNode(_el$47, _el$48);
+    _$insert(_el$48, () => summary().merge);
+    _$insert(_el$43, (() => {
+      var _c$3 = _$memo(() => summary().checks.passed + summary().checks.failed + summary().checks.pending + summary().checks.skipped === 0);
+      return () => _c$3() ? (() => {
+        var _el$62 = _$createElement("text");
+        _$insert(_el$62, () => checksLineOf(summary().checks));
+        _$effect(_$p => _$setProp(_el$62, "fg", props.theme.text.muted, _$p));
+        return _el$62;
+      })() : (() => {
+        var _el$63 = _$createElement("box"),
+          _el$64 = _$createElement("text"),
+          _el$66 = _$createElement("text"),
+          _el$68 = _$createElement("text");
+        _$insertNode(_el$63, _el$64);
+        _$insertNode(_el$63, _el$66);
+        _$insertNode(_el$63, _el$68);
+        _$setProp(_el$63, "flexDirection", "row");
+        _$setProp(_el$63, "flexWrap", "wrap");
+        _$insert(_el$63, _$createComponent(CountTarget, {
+          label: "Checks:",
+          get theme() {
+            return props.theme;
+          },
+          onPress: () => props.onPreviewChecks("all")
+        }), _el$64);
+        _$insertNode(_el$64, _$createTextNode(` `));
+        _$setProp(_el$64, "flexShrink", 0);
+        _$insert(_el$63, _$createComponent(CountTarget, {
+          get label() {
+            return `${summary().checks.passed} passed`;
+          },
+          get theme() {
+            return props.theme;
+          },
+          onPress: () => props.onPreviewChecks("passed")
+        }), _el$66);
+        _$insertNode(_el$66, _$createTextNode(` / `));
+        _$setProp(_el$66, "flexShrink", 0);
+        _$insert(_el$63, _$createComponent(CountTarget, {
+          get label() {
+            return `${summary().checks.failed} failed`;
+          },
+          get theme() {
+            return props.theme;
+          },
+          get fg() {
+            return _$memo(() => summary().checks.failed > 0)() ? props.theme.text.feedback.warning.base : undefined;
+          },
+          onPress: () => props.onPreviewChecks("failed")
+        }), _el$68);
+        _$insertNode(_el$68, _$createTextNode(` / `));
+        _$setProp(_el$68, "flexShrink", 0);
+        _$insert(_el$63, _$createComponent(CountTarget, {
+          get label() {
+            return `${summary().checks.pending} pending`;
+          },
+          get theme() {
+            return props.theme;
+          },
+          onPress: () => props.onPreviewChecks("pending")
+        }), null);
+        _$insert(_el$63, (() => {
+          var _c$5 = _$memo(() => summary().checks.skipped > 0);
+          return () => _c$5() ? [(() => {
+            var _el$70 = _$createElement("text");
+            _$insertNode(_el$70, _$createTextNode(` / `));
+            _$setProp(_el$70, "flexShrink", 0);
+            _$effect(_$p => _$setProp(_el$70, "fg", props.theme.text.muted, _$p));
+            return _el$70;
+          })(), _$createComponent(CountTarget, {
+            get label() {
+              return `${summary().checks.skipped} skipped`;
+            },
+            get theme() {
+              return props.theme;
+            },
+            onPress: () => props.onPreviewChecks("skipped")
+          })] : null;
+        })(), null);
+        _$effect(_p$ => {
+          var _v$23 = props.theme.text.muted,
+            _v$24 = props.theme.text.muted,
+            _v$25 = props.theme.text.muted;
+          _v$23 !== _p$.e && (_p$.e = _$setProp(_el$64, "fg", _v$23, _p$.e));
+          _v$24 !== _p$.t && (_p$.t = _$setProp(_el$66, "fg", _v$24, _p$.t));
+          _v$25 !== _p$.a && (_p$.a = _$setProp(_el$68, "fg", _v$25, _p$.a));
+          return _p$;
+        }, {
+          e: undefined,
+          t: undefined,
+          a: undefined
+        });
+        return _el$63;
+      })();
+    })(), null);
     _$effect(_p$ => {
       var _v$16 = toneColor(props.theme, lifecycleTone(props.pr.state)),
         _v$17 = props.theme.text.muted,
-        _v$18 = toneColor(props.theme, MERGE_TONE[summary().merge]),
-        _v$19 = summary().checks.failed > 0 ? props.theme.text.feedback.warning.base : props.theme.text.muted;
-      _v$16 !== _p$.e && (_p$.e = _$setProp(_el$28, "fg", _v$16, _p$.e));
-      _v$17 !== _p$.t && (_p$.t = _$setProp(_el$29, "fg", _v$17, _p$.t));
-      _v$18 !== _p$.a && (_p$.a = _$setProp(_el$31, "fg", _v$18, _p$.a));
-      _v$19 !== _p$.o && (_p$.o = _$setProp(_el$33, "fg", _v$19, _p$.o));
+        _v$18 = toneColor(props.theme, MERGE_TONE[summary().merge]);
+      _v$16 !== _p$.e && (_p$.e = _$setProp(_el$44, "fg", _v$16, _p$.e));
+      _v$17 !== _p$.t && (_p$.t = _$setProp(_el$45, "fg", _v$17, _p$.t));
+      _v$18 !== _p$.a && (_p$.a = _$setProp(_el$47, "fg", _v$18, _p$.a));
       return _p$;
     }, {
       e: undefined,
       t: undefined,
-      a: undefined,
-      o: undefined
+      a: undefined
     });
-    return _el$27;
+    return _el$43;
   })(), (() => {
-    var _el$34 = _$createElement("box"),
-      _el$35 = _$createElement("text"),
-      _el$36 = _$createTextNode(`+`),
-      _el$37 = _$createTextNode(` / -`),
-      _el$38 = _$createTextNode(` / `),
-      _el$40 = _$createTextNode(` files`),
-      _el$41 = _$createElement("box"),
-      _el$42 = _$createElement("text"),
-      _el$44 = _$createElement("text"),
-      _el$45 = _$createTextNode(`Updated `),
-      _el$46 = _$createElement("text");
-    _$insertNode(_el$34, _el$35);
-    _$insertNode(_el$34, _el$41);
-    _$insertNode(_el$34, _el$44);
-    _$insertNode(_el$34, _el$46);
-    _$insertNode(_el$35, _el$36);
-    _$insertNode(_el$35, _el$37);
-    _$insertNode(_el$35, _el$38);
-    _$insertNode(_el$35, _el$40);
-    _$insert(_el$35, () => props.pr.additions.toLocaleString(), _el$37);
-    _$insert(_el$35, () => props.pr.deletions.toLocaleString(), _el$38);
-    _$insert(_el$35, () => props.pr.changedFiles, _el$40);
-    _$insertNode(_el$41, _el$42);
-    _$setProp(_el$41, "flexDirection", "row");
-    _$setProp(_el$41, "flexWrap", "wrap");
-    _$insert(_el$41, _$createComponent(CountTarget, {
+    var _el$49 = _$createElement("box"),
+      _el$50 = _$createElement("text"),
+      _el$51 = _$createTextNode(`+`),
+      _el$52 = _$createTextNode(` / -`),
+      _el$53 = _$createTextNode(` / `),
+      _el$55 = _$createTextNode(` files`),
+      _el$56 = _$createElement("box"),
+      _el$57 = _$createElement("text"),
+      _el$59 = _$createElement("text"),
+      _el$60 = _$createTextNode(`Updated `),
+      _el$61 = _$createElement("text");
+    _$insertNode(_el$49, _el$50);
+    _$insertNode(_el$49, _el$56);
+    _$insertNode(_el$49, _el$59);
+    _$insertNode(_el$49, _el$61);
+    _$insertNode(_el$50, _el$51);
+    _$insertNode(_el$50, _el$52);
+    _$insertNode(_el$50, _el$53);
+    _$insertNode(_el$50, _el$55);
+    _$insert(_el$50, () => props.pr.additions.toLocaleString(), _el$52);
+    _$insert(_el$50, () => props.pr.deletions.toLocaleString(), _el$53);
+    _$insert(_el$50, () => props.pr.changedFiles, _el$55);
+    _$insertNode(_el$56, _el$57);
+    _$setProp(_el$56, "flexDirection", "row");
+    _$setProp(_el$56, "flexWrap", "wrap");
+    _$insert(_el$56, _$createComponent(CountTarget, {
       get label() {
         return unresolvedCountLabel(props.pr);
       },
@@ -421,10 +661,10 @@ function PrCard(props) {
         return props.theme;
       },
       onPress: () => props.onPreview("unresolved")
-    }), _el$42);
-    _$insertNode(_el$42, _$createTextNode(` / `));
-    _$setProp(_el$42, "flexShrink", 0);
-    _$insert(_el$41, _$createComponent(CountTarget, {
+    }), _el$57);
+    _$insertNode(_el$57, _$createTextNode(` / `));
+    _$setProp(_el$57, "flexShrink", 0);
+    _$insert(_el$56, _$createComponent(CountTarget, {
       get label() {
         return `${props.pr.totalComments} total comments`;
       },
@@ -433,21 +673,21 @@ function PrCard(props) {
       },
       onPress: () => props.onPreview("all")
     }), null);
-    _$insertNode(_el$44, _el$45);
-    _$insert(_el$44, () => ageOf(props.pr.updatedAt, props.now), null);
-    _$insert(_el$46, (() => {
-      var _c$ = _$memo(() => !!props.loading);
-      return () => _c$() ? "Refreshing..." : `Checked ${ageOf(props.fetchedAt, props.now)}`;
+    _$insertNode(_el$59, _el$60);
+    _$insert(_el$59, () => ageOf(props.pr.updatedAt, props.now), null);
+    _$insert(_el$61, (() => {
+      var _c$4 = _$memo(() => !!props.loading);
+      return () => _c$4() ? "Refreshing..." : `Checked ${ageOf(props.fetchedAt, props.now)}`;
     })());
     _$effect(_p$ => {
-      var _v$20 = props.theme.text.base,
+      var _v$19 = props.theme.text.base,
+        _v$20 = props.theme.text.muted,
         _v$21 = props.theme.text.muted,
-        _v$22 = props.theme.text.muted,
-        _v$23 = props.theme.text.muted;
-      _v$20 !== _p$.e && (_p$.e = _$setProp(_el$35, "fg", _v$20, _p$.e));
-      _v$21 !== _p$.t && (_p$.t = _$setProp(_el$42, "fg", _v$21, _p$.t));
-      _v$22 !== _p$.a && (_p$.a = _$setProp(_el$44, "fg", _v$22, _p$.a));
-      _v$23 !== _p$.o && (_p$.o = _$setProp(_el$46, "fg", _v$23, _p$.o));
+        _v$22 = props.theme.text.muted;
+      _v$19 !== _p$.e && (_p$.e = _$setProp(_el$50, "fg", _v$19, _p$.e));
+      _v$20 !== _p$.t && (_p$.t = _$setProp(_el$57, "fg", _v$20, _p$.t));
+      _v$21 !== _p$.a && (_p$.a = _$setProp(_el$59, "fg", _v$21, _p$.a));
+      _v$22 !== _p$.o && (_p$.o = _$setProp(_el$61, "fg", _v$22, _p$.o));
       return _p$;
     }, {
       e: undefined,
@@ -455,7 +695,7 @@ function PrCard(props) {
       a: undefined,
       o: undefined
     });
-    return _el$34;
+    return _el$49;
   })()];
 }
 export default Plugin.define({
@@ -541,6 +781,46 @@ export default Plugin.define({
         centered: true
       });
     }
+    async function openCheckRun(url) {
+      const message = await openBrowser(url, directory(), lifecycle.signal);
+      if (message && !lifecycle.signal.aborted) {
+        toast(`${message} ${url}`, "warning");
+      }
+    }
+    function openChecksPreview(filter) {
+      const value = pr();
+      if (!value) {
+        return;
+      }
+      const snapshot = state();
+      const grouped = checksByStatus(value.statusCheckRollup);
+      const sections = filter === "all" ? CHECK_STATUSES.map(status => ({
+        status,
+        checks: grouped[status]
+      })).filter(section => section.checks.length > 0) : [{
+        status: filter,
+        checks: grouped[filter]
+      }];
+      const title = filter === "all" ? "All checks" : `${CHECK_STATUS_LABELS[filter]} checks`;
+      const freshness = `PR #${value.number} ${clean(value.title)} · Checked ${ageOf(snapshot.fetchedAt)}`;
+      const stale = snapshot.error !== "";
+      const meta = stale ? `${freshness} · STALE: ${snapshot.error}` : freshness;
+      context.renderer.clearSelection();
+      context.ui.dialog.show(() => _$createComponent(ChecksPreviewDialog, {
+        context: context,
+        title: title,
+        meta: meta,
+        stale: stale,
+        sections: sections,
+        grouped: filter === "all",
+        theme: theme,
+        onOpenCheck: url => void openCheckRun(url)
+      }));
+      context.ui.dialog.set({
+        size: "xlarge",
+        centered: true
+      });
+    }
     function Card() {
       onMount(() => {
         monitor = createMonitor({
@@ -561,31 +841,31 @@ export default Plugin.define({
       });
       // A stable root keeps the slot mounted while the first lookup is in flight.
       return (() => {
-        var _el$47 = _$createElement("box"),
-          _el$48 = _$createElement("box"),
-          _el$49 = _$createElement("text"),
-          _el$50 = _$createElement("text"),
-          _el$51 = _$createElement("b");
-        _$insertNode(_el$47, _el$48);
-        _$setProp(_el$47, "gap", 1);
-        _$setProp(_el$47, "flexShrink", 0);
-        _$insertNode(_el$48, _el$49);
-        _$insertNode(_el$48, _el$50);
-        _$setProp(_el$48, "flexDirection", "row");
-        _$setProp(_el$48, "gap", 1);
-        _$setProp(_el$48, "onMouseDown", event => {
+        var _el$72 = _$createElement("box"),
+          _el$73 = _$createElement("box"),
+          _el$74 = _$createElement("text"),
+          _el$75 = _$createElement("text"),
+          _el$76 = _$createElement("b");
+        _$insertNode(_el$72, _el$73);
+        _$setProp(_el$72, "gap", 1);
+        _$setProp(_el$72, "flexShrink", 0);
+        _$insertNode(_el$73, _el$74);
+        _$insertNode(_el$73, _el$75);
+        _$setProp(_el$73, "flexDirection", "row");
+        _$setProp(_el$73, "gap", 1);
+        _$setProp(_el$73, "onMouseDown", event => {
           if (event.button !== 0) {
             return;
           }
           event.stopPropagation();
           setExpanded(value => !value);
         });
-        _$insert(_el$49, () => expanded() ? "▼" : "▶");
-        _$insertNode(_el$50, _el$51);
-        _$insertNode(_el$51, _$createTextNode(`Pull Request`));
-        _$insert(_el$47, (() => {
-          var _c$2 = _$memo(() => !!expanded());
-          return () => _c$2() ? [_$createComponent(Show, {
+        _$insert(_el$74, () => expanded() ? "▼" : "▶");
+        _$insertNode(_el$75, _el$76);
+        _$insertNode(_el$76, _$createTextNode(`Pull Request`));
+        _$insert(_el$72, (() => {
+          var _c$6 = _$memo(() => !!expanded());
+          return () => _c$6() ? [_$createComponent(Show, {
             get when() {
               return pr();
             },
@@ -606,34 +886,35 @@ export default Plugin.define({
                 return theme();
               },
               onOpen: open,
-              onPreview: openCommentPreview
+              onPreview: openCommentPreview,
+              onPreviewChecks: openChecksPreview
             })
           }), _$createComponent(Show, {
             get when() {
               return noActivePR();
             },
             get children() {
-              var _el$53 = _$createElement("text");
-              _$insertNode(_el$53, _$createTextNode(`No active pull request`));
-              _$effect(_$p => _$setProp(_el$53, "fg", theme().text.muted, _$p));
-              return _el$53;
+              var _el$78 = _$createElement("text");
+              _$insertNode(_el$78, _$createTextNode(`No active pull request`));
+              _$effect(_$p => _$setProp(_el$78, "fg", theme().text.muted, _$p));
+              return _el$78;
             }
           }), _$createComponent(Show, {
             get when() {
               return state().error;
             },
             get children() {
-              var _el$55 = _$createElement("text");
-              _$insert(_el$55, errorText);
-              _$effect(_$p => _$setProp(_el$55, "fg", theme().text.feedback.warning.base, _$p));
-              return _el$55;
+              var _el$80 = _$createElement("text");
+              _$insert(_el$80, errorText);
+              _$effect(_$p => _$setProp(_el$80, "fg", theme().text.feedback.warning.base, _$p));
+              return _el$80;
             }
           }), (() => {
-            var _el$56 = _$createElement("box");
-            _$setProp(_el$56, "flexDirection", "row");
-            _$setProp(_el$56, "gap", 1);
-            _$setProp(_el$56, "flexWrap", "wrap");
-            _$insert(_el$56, _$createComponent(ActionButton, {
+            var _el$81 = _$createElement("box");
+            _$setProp(_el$81, "flexDirection", "row");
+            _$setProp(_el$81, "gap", 1);
+            _$setProp(_el$81, "flexWrap", "wrap");
+            _$insert(_el$81, _$createComponent(ActionButton, {
               get label() {
                 return state().loading ? "Refreshing" : "Refresh";
               },
@@ -645,37 +926,37 @@ export default Plugin.define({
               },
               onPress: () => monitor?.tick(true)
             }), null);
-            _$insert(_el$56, _$createComponent(ActionButton, {
+            _$insert(_el$81, _$createComponent(ActionButton, {
               label: "Copy URL",
               get theme() {
                 return theme();
               },
               onPress: () => void copy()
             }), null);
-            _$insert(_el$56, _$createComponent(ActionButton, {
+            _$insert(_el$81, _$createComponent(ActionButton, {
               label: "Open",
               get theme() {
                 return theme();
               },
               onPress: () => void open()
             }), null);
-            return _el$56;
+            return _el$81;
           })()] : null;
         })(), null);
         _$effect(_p$ => {
-          var _v$24 = sidebarVisible(),
-            _v$25 = theme().text.base,
-            _v$26 = theme().text.base;
-          _v$24 !== _p$.e && (_p$.e = _$setProp(_el$47, "visible", _v$24, _p$.e));
-          _v$25 !== _p$.t && (_p$.t = _$setProp(_el$49, "fg", _v$25, _p$.t));
-          _v$26 !== _p$.a && (_p$.a = _$setProp(_el$50, "fg", _v$26, _p$.a));
+          var _v$26 = sidebarVisible(),
+            _v$27 = theme().text.base,
+            _v$28 = theme().text.base;
+          _v$26 !== _p$.e && (_p$.e = _$setProp(_el$72, "visible", _v$26, _p$.e));
+          _v$27 !== _p$.t && (_p$.t = _$setProp(_el$74, "fg", _v$27, _p$.t));
+          _v$28 !== _p$.a && (_p$.a = _$setProp(_el$75, "fg", _v$28, _p$.a));
           return _p$;
         }, {
           e: undefined,
           t: undefined,
           a: undefined
         });
-        return _el$47;
+        return _el$72;
       })();
     }
     context.ui.slot({

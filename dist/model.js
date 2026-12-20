@@ -390,6 +390,8 @@ function parsePRData(data) {
                 state: optionalString(entry.state),
                 status: optionalString(entry.status),
                 conclusion: optionalString(entry.conclusion),
+                detailsUrl: optionalString(entry.detailsUrl),
+                targetUrl: optionalString(entry.targetUrl),
             });
         }
     }
@@ -744,6 +746,13 @@ export function errorKind(error) {
     }
     return "refresh-failed";
 }
+export const CHECK_STATUSES = ["passed", "failed", "pending", "skipped"];
+export const CHECK_STATUS_LABELS = {
+    passed: "Passed",
+    failed: "Failed",
+    pending: "Pending",
+    skipped: "Skipped",
+};
 const FAILED_CONCLUSIONS = new Set([
     "FAILURE",
     "CANCELLED",
@@ -780,7 +789,7 @@ function classifyCheckRun(check) {
     // Unknown or missing conclusion: never invent a pass or a failure.
     return "pending";
 }
-function classifyCheck(check) {
+export function checkStatusOf(check) {
     return check.__typename === "StatusContext"
         ? classifyStatusContext(check)
         : classifyCheckRun(check);
@@ -788,9 +797,54 @@ function classifyCheck(check) {
 export function summarizeChecks(rollup) {
     const counts = { passed: 0, failed: 0, pending: 0, skipped: 0 };
     for (const check of rollup) {
-        counts[classifyCheck(check)]++;
+        counts[checkStatusOf(check)]++;
     }
     return counts;
+}
+export function checksByStatus(rollup) {
+    const grouped = {
+        passed: [],
+        failed: [],
+        pending: [],
+        skipped: [],
+    };
+    for (const check of rollup) {
+        grouped[checkStatusOf(check)].push(check);
+    }
+    return grouped;
+}
+export function checkNameOf(check) {
+    return clean(check.name ?? "") || clean(check.context ?? "") || "Unknown check";
+}
+export function checkOutcomeOf(check) {
+    const tokens = [check.status, check.conclusion, check.state]
+        .map((value) => clean(value ?? ""))
+        .filter((value) => value.length > 0);
+    return tokens.join(" · ");
+}
+export function checkLinkOf(check) {
+    for (const raw of [check.targetUrl, check.detailsUrl]) {
+        if (!raw) {
+            continue;
+        }
+        const value = raw;
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: reject controls and whitespace in host-provided link targets.
+        if (!value || /[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
+            continue;
+        }
+        let valid = false;
+        try {
+            const parsed = new URL(value);
+            valid = parsed.protocol === "https:" && !parsed.username && !parsed.password;
+        }
+        catch {
+            valid = false;
+        }
+        if (valid) {
+            return value;
+        }
+    }
+    return undefined;
 }
 export function checksLineOf(counts) {
     if (counts.passed + counts.failed + counts.pending + counts.skipped === 0) {

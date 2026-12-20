@@ -10,9 +10,25 @@ import {
 	TextAttributes,
 	isRenderable,
 } from "@opentui/core";
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "solid-js";
+import {
+	createEffect,
+	createMemo,
+	createSignal,
+	type JSX,
+	onCleanup,
+	onMount,
+	Show,
+} from "solid-js";
 import {
 	ageOf,
+	CHECK_STATUS_LABELS,
+	CHECK_STATUSES,
+	type CheckEntry,
+	type CheckStatus,
+	checkLinkOf,
+	checkNameOf,
+	checkOutcomeOf,
+	checksByStatus,
 	checksLineOf,
 	clean,
 	commentPreviewMarkdown,
@@ -95,7 +111,12 @@ function ActionButton(props: {
 	);
 }
 
-function CountTarget(props: { label: string; theme: ResolvedTheme; onPress: () => void }) {
+function CountTarget(props: {
+	label: string;
+	theme: ResolvedTheme;
+	fg?: RGBA;
+	onPress: () => void;
+}) {
 	const [over, setOver] = createSignal(false);
 	return (
 		<box
@@ -111,7 +132,7 @@ function CountTarget(props: { label: string; theme: ResolvedTheme; onPress: () =
 			}}
 		>
 			<text
-				fg={over() ? props.theme.markdown.link : props.theme.text.muted}
+				fg={over() ? props.theme.markdown.link : (props.fg ?? props.theme.text.muted)}
 				attributes={over() ? TextAttributes.UNDERLINE : undefined}
 			>
 				{props.label}
@@ -149,19 +170,17 @@ function updateMarkdownCode(renderable: Renderable, syntaxStyle: SyntaxStyle): v
 	}
 }
 
-function CommentPreviewDialog(props: {
+function PreviewDialogShell(props: {
 	context: Plugin.Context;
 	title: string;
 	meta: string;
 	stale: boolean;
-	content: string;
 	theme: () => ResolvedTheme;
+	children?: JSX.Element;
 }) {
 	const dims = useTerminalDimensions();
-	const scene = useRenderer();
 	const theme = () => props.theme();
 	const background = () => theme().surface("dialog").background.base;
-	let markdownView: Renderable | undefined;
 	const close = () => {
 		props.context.renderer.clearSelection();
 		props.context.ui.dialog.clear();
@@ -171,18 +190,6 @@ function CommentPreviewDialog(props: {
 		priority: 10,
 		commands: [{ bind: "escape", run: close }],
 	}));
-	const syntaxStyle = createMemo(() =>
-		SyntaxStyle.fromStyles(markdownSyntaxStyles(theme(), background()), scene.nativeScene),
-	);
-	createEffect((previous: SyntaxStyle | undefined) => {
-		const style = syntaxStyle();
-		if (markdownView) {
-			updateMarkdownCode(markdownView, style);
-		}
-		previous?.destroy();
-		return style;
-	}, undefined);
-	onCleanup(() => syntaxStyle().destroy());
 	return (
 		<box
 			flexDirection="column"
@@ -228,20 +235,149 @@ function CommentPreviewDialog(props: {
 				paddingRight={1}
 				scrollX={false}
 			>
-				<markdown
-					ref={(renderable) => {
-						markdownView = renderable;
-						updateMarkdownCode(renderable, syntaxStyle());
-					}}
-					width="100%"
-					content={props.content}
-					syntaxStyle={syntaxStyle()}
-					fg={theme().markdown.text}
-					bg={background()}
-					tableOptions={{ wrapMode: "char" }}
-				/>
+				{props.children}
 			</scrollbox>
 		</box>
+	);
+}
+
+function CommentPreviewDialog(props: {
+	context: Plugin.Context;
+	title: string;
+	meta: string;
+	stale: boolean;
+	content: string;
+	theme: () => ResolvedTheme;
+}) {
+	const scene = useRenderer();
+	const theme = () => props.theme();
+	const background = () => theme().surface("dialog").background.base;
+	let markdownView: Renderable | undefined;
+	const syntaxStyle = createMemo(() =>
+		SyntaxStyle.fromStyles(markdownSyntaxStyles(theme(), background()), scene.nativeScene),
+	);
+	createEffect((previous: SyntaxStyle | undefined) => {
+		const style = syntaxStyle();
+		if (markdownView) {
+			updateMarkdownCode(markdownView, style);
+		}
+		previous?.destroy();
+		return style;
+	}, undefined);
+	onCleanup(() => syntaxStyle().destroy());
+	return (
+		<PreviewDialogShell
+			context={props.context}
+			title={props.title}
+			meta={props.meta}
+			stale={props.stale}
+			theme={props.theme}
+		>
+			<markdown
+				ref={(renderable) => {
+					markdownView = renderable;
+					updateMarkdownCode(renderable, syntaxStyle());
+				}}
+				width="100%"
+				content={props.content}
+				syntaxStyle={syntaxStyle()}
+				fg={theme().markdown.text}
+				bg={background()}
+				tableOptions={{ wrapMode: "char" }}
+			/>
+		</PreviewDialogShell>
+	);
+}
+
+function CheckRow(props: {
+	check: CheckEntry;
+	theme: ResolvedTheme;
+	onOpenCheck: (url: string) => void;
+}) {
+	const target = checkLinkOf(props.check);
+	const outcome = () => checkOutcomeOf(props.check);
+	return (
+		<box flexDirection="column" flexShrink={0} paddingBottom={1}>
+			<box flexDirection="row" flexWrap="wrap" gap={1}>
+				<text fg={props.theme.text.base}>{checkNameOf(props.check)}</text>
+				{outcome() ? <text fg={props.theme.text.muted}>{outcome()}</text> : null}
+			</box>
+			{target ? (
+				<box flexDirection="row" flexWrap="wrap">
+					{/* Terminals vary on OSC-8 following, so left-click opens like the PR number. */}
+					<text
+						flexShrink={1}
+						fg={props.theme.markdown.link}
+						onMouseUp={(event) => {
+							if (event.button !== 0) {
+								return;
+							}
+							event.stopPropagation();
+							props.onOpenCheck(target);
+						}}
+					>
+						<a href={target}>
+							<u>{target}</u>
+						</a>
+					</text>
+				</box>
+			) : null}
+		</box>
+	);
+}
+
+function ChecksPreviewDialog(props: {
+	context: Plugin.Context;
+	title: string;
+	meta: string;
+	stale: boolean;
+	sections: Array<{ status: CheckStatus; checks: CheckEntry[] }>;
+	grouped: boolean;
+	theme: () => ResolvedTheme;
+	onOpenCheck: (url: string) => void;
+}) {
+	const theme = () => props.theme();
+	const filtered = () => !props.grouped;
+	const emptyMessage = () =>
+		filtered() ? `No ${props.sections[0]?.status} checks.` : "No checks reported";
+	const hasRows = () => props.sections.some((section) => section.checks.length > 0);
+	return (
+		<PreviewDialogShell
+			context={props.context}
+			title={props.title}
+			meta={props.meta}
+			stale={props.stale}
+			theme={props.theme}
+		>
+			{hasRows() ? (
+				<box flexDirection="column" width="100%">
+					{props.sections.map((section) => (
+						<box flexDirection="column" flexShrink={0}>
+							{filtered() ? null : (
+								<box flexDirection="column" flexShrink={0} paddingBottom={1}>
+									<text
+										fg={
+											section.status === "failed"
+												? theme().text.feedback.warning.base
+												: theme().text.base
+										}
+									>
+										<b>
+											{CHECK_STATUS_LABELS[section.status]} ({section.checks.length})
+										</b>
+									</text>
+								</box>
+							)}
+							{section.checks.map((check) => (
+								<CheckRow check={check} theme={theme()} onOpenCheck={props.onOpenCheck} />
+							))}
+						</box>
+					))}
+				</box>
+			) : (
+				<text fg={theme().text.muted}>{emptyMessage()}</text>
+			)}
+		</PreviewDialogShell>
 	);
 }
 
@@ -253,6 +389,7 @@ function PrCard(props: {
 	theme: ResolvedTheme;
 	onOpen: () => void;
 	onPreview: (mode: PreviewMode) => void;
+	onPreviewChecks: (filter: CheckStatus | "all") => void;
 }) {
 	// One memoized summary per card: the merge, review, and checks lines share it.
 	const summary = createMemo(() => summarize(props.pr));
@@ -294,15 +431,58 @@ function PrCard(props: {
 				<text fg={toneColor(props.theme, MERGE_TONE[summary().merge])}>
 					<b>{summary().merge}</b>
 				</text>
-				<text
-					fg={
-						summary().checks.failed > 0
-							? props.theme.text.feedback.warning.base
-							: props.theme.text.muted
-					}
-				>
-					{checksLineOf(summary().checks)}
-				</text>
+				{summary().checks.passed +
+					summary().checks.failed +
+					summary().checks.pending +
+					summary().checks.skipped ===
+				0 ? (
+					<text fg={props.theme.text.muted}>{checksLineOf(summary().checks)}</text>
+				) : (
+					<box flexDirection="row" flexWrap="wrap">
+						<CountTarget
+							label="Checks:"
+							theme={props.theme}
+							onPress={() => props.onPreviewChecks("all")}
+						/>
+						<text flexShrink={0} fg={props.theme.text.muted}>
+							{" "}
+						</text>
+						<CountTarget
+							label={`${summary().checks.passed} passed`}
+							theme={props.theme}
+							onPress={() => props.onPreviewChecks("passed")}
+						/>
+						<text flexShrink={0} fg={props.theme.text.muted}>
+							{" / "}
+						</text>
+						<CountTarget
+							label={`${summary().checks.failed} failed`}
+							theme={props.theme}
+							fg={summary().checks.failed > 0 ? props.theme.text.feedback.warning.base : undefined}
+							onPress={() => props.onPreviewChecks("failed")}
+						/>
+						<text flexShrink={0} fg={props.theme.text.muted}>
+							{" / "}
+						</text>
+						<CountTarget
+							label={`${summary().checks.pending} pending`}
+							theme={props.theme}
+							onPress={() => props.onPreviewChecks("pending")}
+						/>
+						{summary().checks.skipped > 0 ? (
+							<>
+								<text flexShrink={0} fg={props.theme.text.muted}>
+									{" / "}
+								</text>
+								<CountTarget
+									label={`${summary().checks.skipped} skipped`}
+									theme={props.theme}
+									onPress={() => props.onPreviewChecks("skipped")}
+								/>
+							</>
+						) : null}
+					</box>
+				)}
 			</box>
 			<box>
 				<text fg={props.theme.text.base}>
@@ -421,6 +601,46 @@ export default Plugin.define({
 			context.ui.dialog.set({ size: "xlarge", centered: true });
 		}
 
+		async function openCheckRun(url: string) {
+			const message = await openBrowser(url, directory(), lifecycle.signal);
+			if (message && !lifecycle.signal.aborted) {
+				toast(`${message} ${url}`, "warning");
+			}
+		}
+
+		function openChecksPreview(filter: CheckStatus | "all") {
+			const value = pr();
+			if (!value) {
+				return;
+			}
+			const snapshot = state();
+			const grouped = checksByStatus(value.statusCheckRollup);
+			const sections =
+				filter === "all"
+					? CHECK_STATUSES.map((status) => ({ status, checks: grouped[status] })).filter(
+							(section) => section.checks.length > 0,
+						)
+					: [{ status: filter, checks: grouped[filter] }];
+			const title = filter === "all" ? "All checks" : `${CHECK_STATUS_LABELS[filter]} checks`;
+			const freshness = `PR #${value.number} ${clean(value.title)} · Checked ${ageOf(snapshot.fetchedAt)}`;
+			const stale = snapshot.error !== "";
+			const meta = stale ? `${freshness} · STALE: ${snapshot.error}` : freshness;
+			context.renderer.clearSelection();
+			context.ui.dialog.show(() => (
+				<ChecksPreviewDialog
+					context={context}
+					title={title}
+					meta={meta}
+					stale={stale}
+					sections={sections}
+					grouped={filter === "all"}
+					theme={theme}
+					onOpenCheck={(url) => void openCheckRun(url)}
+				/>
+			));
+			context.ui.dialog.set({ size: "xlarge", centered: true });
+		}
+
 		function Card() {
 			onMount(() => {
 				monitor = createMonitor({ directory, publish: setState });
@@ -467,6 +687,7 @@ export default Plugin.define({
 										theme={theme()}
 										onOpen={open}
 										onPreview={openCommentPreview}
+										onPreviewChecks={openChecksPreview}
 									/>
 								)}
 							</Show>

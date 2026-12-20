@@ -536,6 +536,20 @@ function findTextExact(spans, needle) {
 	return null;
 }
 
+function findAllTextExact(spans, needle) {
+	const found = [];
+	for (let y = 0; y < spans.lines.length; y++) {
+		let x = 0;
+		for (const span of spans.lines[y].spans) {
+			if (typeof span.text === "string" && span.text.includes(needle)) {
+				found.push({ x: x + span.text.indexOf(needle) + 1, y });
+			}
+			x += span.width || span.text.length;
+		}
+	}
+	return found;
+}
+
 function spanFor(spans, needle) {
 	const at = findText(spans, needle);
 	assert.ok(at, `missing ${JSON.stringify(needle)}`);
@@ -1443,5 +1457,596 @@ test("sidebar card clears previous PR information on branch switch", async () =>
 		assert.ok(frame.includes("No active pull request"));
 		assert.ok(!frame.includes("Example smoke PR"), "must discard the previous branch PR");
 		assert.ok(!frame.includes("#42"));
+	});
+});
+
+const MIXED_ROLLUP = [
+	{
+		__typename: "CheckRun",
+		name: "build",
+		status: "COMPLETED",
+		conclusion: "SUCCESS",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/111/job/1",
+	},
+	{
+		__typename: "CheckRun",
+		name: "lint",
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
+	},
+	{ __typename: "CheckRun", name: "test", status: "IN_PROGRESS", conclusion: null },
+	{
+		__typename: "CheckRun",
+		name: "nightly",
+		status: "COMPLETED",
+		conclusion: "SKIPPED",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/333/job/3",
+	},
+	{
+		__typename: "StatusContext",
+		context: "ci/external",
+		state: "SUCCESS",
+		targetUrl: "https://status.example.com/builds/9",
+	},
+	{ __typename: "CheckRun", name: "mystery", status: "COMPLETED", conclusion: "WEIRD" },
+];
+
+test("check counts are distinct hoverable left-click targets without layout shift", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const before = await capture(setup);
+		assert.ok(before.includes("Checks: 1 passed / 1 failed / 0 pending"));
+		const { TextAttributes } = await import("@opentui/core");
+		const initial = setup.captureSpans();
+		const passed = spanFor(initial, "1 passed");
+		const failed = spanFor(initial, "1 failed");
+		assert.deepEqual(failed.span.fg.toInts(), [...TONE_RGB.warning, 255], "failed rests warning");
+		assert.deepEqual(passed.span.fg.toInts(), [...TONE_RGB.muted, 255], "passed rests muted");
+		assert.ok(!(passed.span.attributes & TextAttributes.UNDERLINE), "counts start unlined");
+		const passedExact = findTextExact(initial, "1 passed");
+		assert.ok(passedExact, "passed target must be located exactly");
+		await setup.mockMouse.moveTo(passedExact.x, passedExact.y);
+		await setup.flush();
+		const hovered = spanFor(setup.captureSpans(), "1 passed");
+		assert.ok(hovered.span.attributes & TextAttributes.UNDERLINE, "hover underlines target");
+		assert.deepEqual(hovered.span.fg.toInts(), [...LINK_RGB, 255], "hover uses link color");
+		assert.equal(await capture(setup), before, "hover must not shift layout");
+		await setup.mockMouse.moveTo(98, 38);
+		await setup.flush();
+		const cleared = spanFor(setup.captureSpans(), "1 passed");
+		assert.ok(!(cleared.span.attributes & TextAttributes.UNDERLINE), "leaving clears hover");
+		const labelExact = findTextExact(initial, "Checks:");
+		assert.ok(labelExact, "label target must be located exactly");
+		await setup.mockMouse.moveTo(labelExact.x, labelExact.y);
+		await setup.flush();
+		const hoveredLabel = spanFor(setup.captureSpans(), "Checks:");
+		assert.ok(hoveredLabel.span.attributes & TextAttributes.UNDERLINE, "label hovers too");
+		assert.equal(await capture(setup), before, "label hover must not shift layout");
+		await setup.mockMouse.moveTo(98, 38);
+		await setup.flush();
+		const harness = setup.__harness;
+		const failedAt = findTextExact(setup.captureSpans(), "1 failed");
+		assert.ok(failedAt, "failed target must be visible");
+		await setup.mockMouse.click(failedAt.x, failedAt.y, 2);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 0, "right click must not open preview");
+		await setup.mockMouse.click(failedAt.x, failedAt.y, 1);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 0, "middle click must not open preview");
+		await setup.mockMouse.click(failedAt.x, failedAt.y, 0);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 1, "left click opens preview");
+		assert.deepEqual(harness.dialog.sets, [{ size: "xlarge", centered: true }]);
+		assert.deepEqual(harness.dialog.events, ["clearSelection", "dialog.show", "dialog.set"]);
+		assert.equal(await capture(setup), before, "opening preview must not reflow sidebar");
+		assert.ok(!before.includes("FAILURE"), "check outcomes stay out of sidebar");
+		assert.equal(harness.toasts.length, 0, "count click must not toast");
+		const passedAt = findTextExact(setup.captureSpans(), "1 passed");
+		await setup.mockMouse.click(passedAt.x, passedAt.y, 0);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 2, "passed count is its own target");
+		const labelAt = findTextExact(setup.captureSpans(), "Checks:");
+		await setup.mockMouse.click(labelAt.x, labelAt.y, 0);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 3, "label is its own target");
+	});
+});
+
+test("failed count opens a filtered checks preview dialog", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const at = findTextExact(setup.captureSpans(), "1 failed");
+		assert.ok(at, "failed count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const harness = setup.__harness;
+		const dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(
+				dialogSetup,
+				(text) => text.includes("Failed checks") && text.includes("lint"),
+			);
+			for (const expected of [
+				"Failed checks",
+				"PR #42 Example smoke PR",
+				"Checked",
+				"lint",
+				"FAILURE",
+				"Close (esc)",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+			for (const absent of ["build", "SUCCESS"]) {
+				assert.ok(!frame.includes(absent), `must omit ${JSON.stringify(absent)}`);
+			}
+			const modal = harness.layers.filter((layer) => layer.mode === "modal").at(-1);
+			assert.ok(modal, "dialog must register its own modal layer");
+			assert.equal(modal.priority, 10);
+			assert.ok(modal.commands.some((command) => command.bind === "escape"));
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("checks preview groups all statuses and filters pending and skipped", async () => {
+	await runCase({ pr: { statusCheckRollup: MIXED_ROLLUP } }, async (setup) => {
+		const card = await pollFor(setup, (text) =>
+			text.includes("Checks: 2 passed / 1 failed / 2 pending / 1 skipped"),
+		);
+		assert.ok(card.includes("2 passed / 1 failed / 2 pending / 1 skipped"));
+		const harness = setup.__harness;
+		let at = findTextExact(setup.captureSpans(), "1 skipped");
+		assert.ok(at, "skipped target must be visible when present");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		let dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("Skipped checks"));
+			for (const expected of ["Skipped checks", "nightly", "SKIPPED", "runs/333"]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+			for (const absent of ["lint", "build"]) {
+				assert.ok(!frame.includes(absent), `must omit ${JSON.stringify(absent)}`);
+			}
+		} finally {
+			await dialogSetup.dispose();
+		}
+		at = findTextExact(setup.captureSpans(), "Checks:");
+		assert.ok(at, "label must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("All checks"));
+			for (const expected of [
+				"All checks",
+				"Passed (2)",
+				"Failed (1)",
+				"Pending (2)",
+				"Skipped (1)",
+				"build",
+				"SUCCESS",
+				"ci/external",
+				"status.example.com/builds/9",
+				"lint",
+				"FAILURE",
+				"test",
+				"IN_PROGRESS",
+				"mystery",
+				"WEIRD",
+				"nightly",
+				"SKIPPED",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+			const order = ["Passed (2)", "Failed (1)", "Pending (2)", "Skipped (1)"].map((heading) =>
+				frame.indexOf(heading),
+			);
+			assert.deepEqual(
+				order,
+				[...order].sort((a, b) => a - b),
+				"groups stay in card order",
+			);
+			assert.ok(
+				frame.indexOf("mystery") > frame.indexOf("Pending (2)") &&
+					frame.indexOf("mystery") < frame.indexOf("Skipped (1)"),
+				"unknown-conclusion run stays in the pending group",
+			);
+		} finally {
+			await dialogSetup.dispose();
+		}
+		at = findTextExact(setup.captureSpans(), "2 pending");
+		assert.ok(at, "pending target must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("Pending checks"));
+			for (const expected of ["Pending checks", "test", "IN_PROGRESS", "mystery", "WEIRD"]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+			for (const absent of ["lint", "build", "nightly"]) {
+				assert.ok(!frame.includes(absent), `must omit ${JSON.stringify(absent)}`);
+			}
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("grouped checks preview omits empty groups and shows fresh meta", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		assert.ok(
+			!setup.captureCharFrame().includes("skipped"),
+			"skipped count is hidden at zero on the card",
+		);
+		const at = findTextExact(setup.captureSpans(), "Checks:");
+		assert.ok(at, "label must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const dialogSetup = await renderDialog(setup.__harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("All checks"));
+			for (const expected of ["All checks", "Passed (1)", "Failed (1)", "Checked"]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+			for (const absent of ["Pending (0)", "Skipped (0)", "STALE"]) {
+				assert.ok(!frame.includes(absent), `must omit ${JSON.stringify(absent)}`);
+			}
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("grouped checks preview shows a heading when only one status is present", async () => {
+	const passedOnly = [
+		{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+		{ __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+	];
+	await runCase({ pr: { statusCheckRollup: passedOnly } }, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Checks: 2 passed / 0 failed / 0 pending"));
+		const at = findTextExact(setup.captureSpans(), "Checks:");
+		assert.ok(at, "label must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const dialogSetup = await renderDialog(setup.__harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("All checks"));
+			assert.ok(frame.includes("Passed (2)"), "single-status group still gets its heading");
+			assert.ok(frame.includes("build"), "rows render under the heading");
+			assert.ok(!frame.includes("Failed (0)"), "empty groups stay omitted");
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("zero-count checks preview shows a per-status empty message", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const at = findTextExact(setup.captureSpans(), "0 pending");
+		assert.ok(at, "pending target must be visible at zero");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const dialogSetup = await renderDialog(setup.__harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("No pending checks."));
+			assert.ok(frame.includes("No pending checks."));
+			assert.ok(
+				!frame.includes("No checks reported"),
+				"filtered empty is not the total-empty state",
+			);
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("No checks reported is plain text and opens nothing", async () => {
+	await runCase({ pr: { statusCheckRollup: [] } }, async (setup) => {
+		const frame = await pollFor(setup, (text) => text.includes("No checks reported"));
+		assert.ok(!frame.includes("passed"), "no counts appear when nothing was reported");
+		const { TextAttributes } = await import("@opentui/core");
+		const at = findTextExact(setup.captureSpans(), "No checks reported");
+		assert.ok(at, "empty checks text must be visible");
+		await setup.mockMouse.moveTo(at.x, at.y);
+		await setup.flush();
+		const hovered = spanFor(setup.captureSpans(), "No checks reported");
+		assert.ok(
+			!(hovered.span.attributes & TextAttributes.UNDERLINE),
+			"empty checks text is not a hover target",
+		);
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		assert.equal(setup.__harness.dialog.opens.length, 0, "clicking it opens no preview");
+	});
+});
+
+test("checks preview Escape and close dismiss without changing the sidebar", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const baseline = await capture(setup);
+		const harness = setup.__harness;
+		let at = findTextExact(setup.captureSpans(), "1 failed");
+		assert.ok(at, "failed count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		assert.deepEqual(harness.dialog.events, ["clearSelection", "dialog.show", "dialog.set"]);
+		let dialogSetup = await renderDialog(harness);
+		try {
+			await pollFor(dialogSetup, (text) => text.includes("lint"));
+			const modal = harness.layers.filter((layer) => layer.mode === "modal").at(-1);
+			assert.ok(modal, "dialog must register its own modal layer");
+			const escapeCommand = modal.commands.find((command) => command.bind === "escape");
+			assert.ok(escapeCommand, "modal layer must bind escape");
+			escapeCommand.run();
+			assert.equal(harness.dialog.clears, 1);
+			assert.equal(harness.selectionClears, 2);
+			assert.deepEqual(harness.dialog.events.slice(-2), ["clearSelection", "dialog.clear"]);
+			assert.equal(await capture(setup), baseline, "sidebar unchanged after escape");
+		} finally {
+			await dialogSetup.dispose();
+		}
+		at = findTextExact(setup.captureSpans(), "1 failed");
+		assert.ok(at, "failed count must remain visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const clearsBefore = harness.dialog.clears;
+		const selectionsBefore = harness.selectionClears;
+		dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("Close (esc)"));
+			assert.ok(frame.includes("Close (esc)"));
+			const closeAt = findTextExact(dialogSetup.captureSpans(), "Close (esc)");
+			assert.ok(closeAt, "close affordance must be visible");
+			await dialogSetup.mockMouse.click(closeAt.x, closeAt.y, 0);
+			await dialogSetup.flush();
+			assert.equal(harness.dialog.clears, clearsBefore + 1);
+			assert.equal(harness.selectionClears, selectionsBefore + 1);
+			assert.equal(await capture(setup), baseline, "sidebar unchanged after close");
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("checks preview stays frozen to its snapshot behind a refresh", async () => {
+	await runCase({}, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const at = findTextExact(setup.captureSpans(), "1 failed");
+		assert.ok(at, "failed count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const dialogSetup = await renderDialog(setup.__harness);
+		try {
+			await pollFor(dialogSetup, (text) => text.includes("lint") && text.includes("FAILURE"));
+			writeFileSync(
+				join(dir, "pr.json"),
+				JSON.stringify([
+					{
+						...PR_VIEW,
+						statusCheckRollup: [
+							{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+							{ __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+						],
+					},
+				]),
+			);
+			const refresh = findButton(setup.captureSpans(), "Refresh");
+			assert.ok(refresh, "Refresh button must be visible");
+			await setup.mockMouse.click(refresh.x, refresh.y, 0);
+			const refreshed = await pollFor(setup, (text) =>
+				text.includes("Checks: 2 passed / 0 failed"),
+			);
+			assert.ok(
+				refreshed.includes("Checks: 2 passed / 0 failed"),
+				"sidebar refresh must complete behind the open dialog",
+			);
+			await dialogSetup.flush();
+			const frozen = await capture(dialogSetup);
+			assert.ok(frozen.includes("lint"), "open dialog keeps its snapshot rows");
+			assert.ok(frozen.includes("FAILURE"), "open dialog keeps its snapshot outcome");
+			assert.ok(!frozen.includes("No failed checks."), "refresh must not rewrite the open dialog");
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("checks preview shows snapshot identity and stale warning", async () => {
+	await runCase({}, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		writeFileSync(join(dir, "fail-now"), "1\n");
+		const refresh = findButton(setup.captureSpans(), "Refresh");
+		assert.ok(refresh, "Refresh button must be visible");
+		await setup.mockMouse.click(refresh.x, refresh.y, 0);
+		await pollFor(setup, (text) => text.includes("STALE"));
+		const at = findTextExact(setup.captureSpans(), "1 failed");
+		assert.ok(at, "failed count must be visible while stale");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const dialogSetup = await renderDialog(setup.__harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("STALE: PR refresh failed"));
+			for (const expected of [
+				"Failed checks",
+				"PR #42 Example smoke PR",
+				"Checked",
+				"STALE: PR refresh failed",
+				"lint",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("check counts wrap at narrow sidebar widths", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		setup.resize(24, 40);
+		await setup.flush();
+		const resized = await capture(setup);
+		assert.ok(
+			resized.split("\n").every((line) => line.length <= 24),
+			"captured frame must be 24 columns before asserting wrapped counts",
+		);
+		const frame = await pollFor(
+			setup,
+			(text) =>
+				text.includes("Checks:") &&
+				text.includes("1 passed") &&
+				text.includes("1 failed") &&
+				text.includes("0 pending"),
+		);
+		assert.ok(frame.includes("1 passed"), "passed target remains visible");
+		assert.ok(frame.includes("1 failed"), "failed target remains visible");
+		assert.ok(frame.includes("0 pending"), "pending target remains visible");
+	});
+});
+
+test("checks preview renders each run target as a clickable link", async () => {
+	const dupRollup = [
+		{
+			__typename: "CheckRun",
+			name: "build",
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			detailsUrl: "https://github.com/owner/repo/actions/runs/111/job/1",
+		},
+		{
+			__typename: "CheckRun",
+			name: "build",
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
+		},
+		{ __typename: "CheckRun", name: "plain", status: "COMPLETED", conclusion: "SUCCESS" },
+		{
+			__typename: "CheckRun",
+			name: "broken",
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			detailsUrl: "http://insecure.example/x",
+		},
+		{
+			__typename: "StatusContext",
+			context: "ci/external",
+			state: "SUCCESS",
+			targetUrl: "https://status.example.com/builds/9",
+		},
+	];
+	await runCase({ pr: { statusCheckRollup: dupRollup } }, async (setup, { dir }) => {
+		// Headless Linux makes openBrowser bail before invoking the stub launchers.
+		const previousDisplay = process.env.DISPLAY;
+		process.env.DISPLAY = ":99";
+		try {
+			await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			const log = join(dir, "opened.log");
+			const stub = (body) => `#!/bin/sh\necho "$@" >> ${log}\n${body}\n`;
+			for (const launcher of ["open", "xdg-open"]) {
+				writeFileSync(join(dir, "bin", launcher), stub("exit 0"), { mode: 0o775 });
+			}
+			const readLog = () => {
+				try {
+					return readFileSync(log, "utf8");
+				} catch {
+					return "";
+				}
+			};
+			const waitForLog = async (needle) => {
+				const deadline = Date.now() + 15_000;
+				while (!readLog().includes(needle) && Date.now() < deadline) {
+					await dialogSetup.flush();
+					await sleep(100);
+				}
+				return readLog();
+			};
+			const at = findTextExact(setup.captureSpans(), "5 passed");
+			assert.ok(at, "passed count must be visible");
+			await setup.mockMouse.click(at.x, at.y, 0);
+			await setup.flush();
+			const harness = setup.__harness;
+			const dialogSetup = await renderDialog(harness);
+			try {
+				await pollFor(dialogSetup, (text) => text.includes("Passed checks"));
+				const initialFrame = await capture(dialogSetup);
+				assert.ok(initialFrame.includes("broken"), "invalid-target check row remains visible");
+				assert.ok(
+					!initialFrame.includes("insecure.example"),
+					"invalid target URL text is hidden in the preview",
+				);
+				assert.equal(
+					findAllTextExact(dialogSetup.captureSpans(), "Open").length,
+					0,
+					"no Open button is rendered",
+				);
+				const linkIdsOf = (needle) => {
+					const spans = dialogSetup.captureSpans();
+					const at = findTextExact(spans, needle);
+					assert.ok(at, `missing link text ${JSON.stringify(needle)}`);
+					return [...needle].map((_, i) => dialogSetup.renderer.getLinkIdAt(at.x - 1 + i, at.y));
+				};
+				for (const url of [
+					"https://github.com/owner/repo/actions/runs/111/job/1",
+					"https://github.com/owner/repo/actions/runs/222/job/2",
+					"https://status.example.com/builds/9",
+				]) {
+					assert.ok(initialFrame.includes(url), `valid target text visible: ${url}`);
+					assert.ok(
+						linkIdsOf(url).every((id) => id > 0),
+						`target renders as a terminal hyperlink: ${url}`,
+					);
+				}
+				const clickLink = async (needle, button = 0) => {
+					const linkAt = findTextExact(dialogSetup.captureSpans(), needle);
+					assert.ok(linkAt, `link must be visible: ${needle}`);
+					await dialogSetup.mockMouse.click(linkAt.x, linkAt.y, button);
+					await dialogSetup.flush();
+				};
+				await clickLink("runs/111/job/1", 2);
+				await sleep(300);
+				assert.equal(readLog(), "", "right click must not open the browser");
+				await clickLink("runs/111/job/1");
+				assert.ok(
+					(await waitForLog("runs/111/job/1")).includes("runs/111/job/1"),
+					"left-click launches the first run target",
+				);
+				assert.equal(harness.dialog.clears, 0, "opening a run must not dismiss the dialog");
+				await clickLink("status.example.com/builds/9");
+				assert.ok(
+					(await waitForLog("status.example.com/builds/9")).includes("status.example.com/builds/9"),
+					"left-click launches the StatusContext targetUrl",
+				);
+				for (const launcher of ["open", "xdg-open"]) {
+					writeFileSync(join(dir, "bin", launcher), stub("exit 1"), { mode: 0o775 });
+				}
+				await clickLink("runs/222/job/2");
+				const toastDeadline = Date.now() + 15_000;
+				while (harness.toasts.length === 0 && Date.now() < toastDeadline) {
+					await dialogSetup.flush();
+					await sleep(100);
+				}
+				assert.equal(harness.toasts.length, 1, "failed launch must report the fallback");
+				assert.match(harness.toasts[0].message, /Could not launch a browser.*runs\/222\/job\/2/);
+				const frame = await capture(dialogSetup);
+				assert.ok(frame.includes("Passed checks"), "dialog stays open after a failed launch");
+				assert.ok(frame.includes("runs/222/job/2"), "target URL stays visible for manual opening");
+			} finally {
+				await dialogSetup.dispose();
+			}
+		} finally {
+			if (previousDisplay === undefined) {
+				delete process.env.DISPLAY;
+			} else {
+				process.env.DISPLAY = previousDisplay;
+			}
+		}
 	});
 });

@@ -7,6 +7,8 @@ export type CheckEntry = {
 	state?: string | null;
 	status?: string | null;
 	conclusion?: string | null;
+	detailsUrl?: string;
+	targetUrl?: string;
 };
 
 // gh enum fields, with the fallbacks parsePRView normalizes unknowns to.
@@ -580,6 +582,8 @@ function parsePRData(data: unknown): BasePullRequest {
 				state: optionalString(entry.state),
 				status: optionalString(entry.status),
 				conclusion: optionalString(entry.conclusion),
+				detailsUrl: optionalString(entry.detailsUrl),
+				targetUrl: optionalString(entry.targetUrl),
 			});
 		}
 	}
@@ -1000,6 +1004,16 @@ export function errorKind(error: unknown): FetchErrorKind {
 	return "refresh-failed";
 }
 
+export const CHECK_STATUSES = ["passed", "failed", "pending", "skipped"] as const;
+export type CheckStatus = (typeof CHECK_STATUSES)[number];
+
+export const CHECK_STATUS_LABELS: Record<CheckStatus, string> = {
+	passed: "Passed",
+	failed: "Failed",
+	pending: "Pending",
+	skipped: "Skipped",
+};
+
 export type CheckCounts = {
 	passed: number;
 	failed: number;
@@ -1046,7 +1060,7 @@ function classifyCheckRun(check: CheckEntry): keyof CheckCounts {
 	return "pending";
 }
 
-function classifyCheck(check: CheckEntry): keyof CheckCounts {
+export function checkStatusOf(check: CheckEntry): CheckStatus {
 	return check.__typename === "StatusContext"
 		? classifyStatusContext(check)
 		: classifyCheckRun(check);
@@ -1055,9 +1069,57 @@ function classifyCheck(check: CheckEntry): keyof CheckCounts {
 export function summarizeChecks(rollup: CheckEntry[]): CheckCounts {
 	const counts: CheckCounts = { passed: 0, failed: 0, pending: 0, skipped: 0 };
 	for (const check of rollup) {
-		counts[classifyCheck(check)]++;
+		counts[checkStatusOf(check)]++;
 	}
 	return counts;
+}
+
+export function checksByStatus(rollup: CheckEntry[]): Record<CheckStatus, CheckEntry[]> {
+	const grouped: Record<CheckStatus, CheckEntry[]> = {
+		passed: [],
+		failed: [],
+		pending: [],
+		skipped: [],
+	};
+	for (const check of rollup) {
+		grouped[checkStatusOf(check)].push(check);
+	}
+	return grouped;
+}
+
+export function checkNameOf(check: CheckEntry): string {
+	return clean(check.name ?? "") || clean(check.context ?? "") || "Unknown check";
+}
+
+export function checkOutcomeOf(check: CheckEntry): string {
+	const tokens = [check.status, check.conclusion, check.state]
+		.map((value) => clean(value ?? ""))
+		.filter((value) => value.length > 0);
+	return tokens.join(" · ");
+}
+
+export function checkLinkOf(check: CheckEntry): string | undefined {
+	for (const raw of [check.targetUrl, check.detailsUrl]) {
+		if (!raw) {
+			continue;
+		}
+		const value = raw;
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: reject controls and whitespace in host-provided link targets.
+		if (!value || /[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
+			continue;
+		}
+		let valid = false;
+		try {
+			const parsed = new URL(value);
+			valid = parsed.protocol === "https:" && !parsed.username && !parsed.password;
+		} catch {
+			valid = false;
+		}
+		if (valid) {
+			return value;
+		}
+	}
+	return undefined;
 }
 
 export function checksLineOf(counts: CheckCounts): string {
