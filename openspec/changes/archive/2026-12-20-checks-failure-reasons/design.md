@@ -14,7 +14,7 @@ See proposal.md for motivation and the delta spec for the observable requirement
 **Goals:**
 
 - Failure detail (gloss, annotations, failed step) computed in `model.ts` pure helpers keyed off `checkStatusOf`, so the dialog, card counts, and any future surface cannot disagree about which rows are failed.
-- Exactly one new conditional GitHub call, only when failed check runs exist; zero cost on green PRs.
+- One conditional GraphQL detail fetch (up to 3 paginated requests), only when failed check runs exist; zero cost on green PRs.
 - Detail travels inside the existing snapshot (`CheckEntry`), preserving frozen-at-open dialog behavior with no `tui.tsx` data-flow changes beyond `CheckRow` rendering.
 - Any detail-fetch failure degrades to today's gloss/raw rows and never fails a refresh whose rollup and counts succeeded.
 
@@ -35,11 +35,11 @@ Alternative considered: compute the gloss in `tui.tsx` at render time. Rejected 
 
 ### One eager-conditional GraphQL detail query for annotations and steps
 
-When the parsed rollup contains at least one failed-bucket `CheckRun` (`checkStatusOf === "failed"` and not `StatusContext`), `fetchAndPublish` — after the counts fetch and its stale check — runs one GraphQL query (`checkDetailsQuery(ref)`, modeled on `countsQuery`, exported for tests) for the head commit:
+When the parsed rollup contains at least one failed-bucket `CheckRun` (`checkStatusOf === "failed"` and not `StatusContext`), `fetchAndPublish` — after the counts fetch and its stale check — runs a GraphQL detail fetch (`checkDetailsQuery(ref, after)`, modeled on `countsQuery`, exported for tests) for the head commit, paginating contexts via `endCursor` up to 3 pages:
 
-`repository.pullRequest(number).commits(last: 1).nodes.commit.statusCheckRollup.contexts(first: 100)` → on `CheckRun`: `databaseId detailsUrl`, `annotations(first: 3){totalCount nodes{annotationLevel title message path}}`, `steps(first: 20){nodes{name conclusion number}}`.
+`repository.pullRequest(number).commits(last: 1).nodes.commit.statusCheckRollup.contexts(first: 100, after: cursor)` (plus `pageInfo { hasNextPage endCursor }`) → on `CheckRun`: `databaseId detailsUrl`, `annotations(first: 3){totalCount nodes{annotationLevel title message path}}`, `steps(first: 20){nodes{name conclusion number}}`.
 
-`parseCheckDetails` turns the payload into detail records keyed for joining; `attachCheckDetails(rollup, details)` returns a new rollup where only failed-bucket entries gain detail (data fetched for passed runs is discarded). The `fetchCheckDetails` wrapper catches every failure — execution errors, buffer overflow, malformed JSON — and returns no detail; `fetchAndPublish` then publishes the rollup unchanged. Detail errors therefore never reach `publishError` and cannot mark data stale: the counts query already proved the same credentials transport works, and the gloss needs no fetch at all.
+`parseCheckDetails` turns the payload into detail records keyed for joining; `attachCheckDetails(rollup, details)` returns a new rollup where only failed-bucket entries gain detail (data fetched for passed runs is discarded). The `fetchCheckDetails` wrapper stops pagination on any per-page failure — execution errors, buffer overflow, malformed JSON — keeping detail from pages already fetched (a first-page failure yields no detail); `fetchAndPublish` then publishes with whatever detail was gathered. Detail errors therefore never reach `publishError` and cannot mark data stale: the counts query already proved the same credentials transport works, and the gloss needs no fetch at all.
 
 Alternatives considered:
 
@@ -49,7 +49,7 @@ Alternatives considered:
 
 ### Join by `detailsUrl`, fall back to the job id in the URL
 
-Detail records join rollup entries by exact trimmed `detailsUrl` (both sources are GitHub's own canonical URLs for the same run; the `gh` rollup carries no `databaseId`). Fallback: parse `/actions/runs/<run>/job/<job>` from the rollup `detailsUrl` and match a detail record's `databaseId` — for Actions runs the two are the same job id (verified). Joining never uses check names, so same-name re-runs attach to their own rows. Unmatched detail records are dropped; unmatched failed entries keep gloss-only rows. A head-commit mismatch (e.g. `commits(last:1)` not being the fetched head) therefore degrades to gloss-only instead of attaching another commit's reasons.
+Detail records join rollup entries by exact trimmed `detailsUrl` (both sources are GitHub's own canonical URLs for the same run; the `gh` rollup carries no `databaseId`). Fallback: parse `/actions/runs/<run>/job/<job>` from the rollup `detailsUrl` and match a detail record's `databaseId` — for Actions runs the two are the same job id (verified). Joining never uses check names, so same-name re-runs attach to their own rows. Unmatched detail records are dropped; unmatched failed entries keep gloss-only rows. A head-commit mismatch (e.g. `commits(last:1)` not being the fetched head) therefore degrades to gloss-only instead of attaching another commit's reasons. `detailsUrl` is not a unique identity — integrators may share one URL across runs — so a URL or job id shared by multiple rollup entries or multiple detail records is ambiguous and stays gloss-only rather than borrowing another run's detail.
 
 ### Caps and sanitization fixed in `model.ts`
 
@@ -65,8 +65,8 @@ Detail records join rollup entries by exact trimmed `detailsUrl` (both sources a
 ## Risks / Trade-offs
 
 - **`commits(last: 1)` may not be the head commit in some PR shapes** → the `detailsUrl` join refuses foreign details, degrading to gloss-only rows; verified equal to `headRefOid` for PR #69. If cross-shape evidence appears, switch the query to resolve `headRefOid` first at the cost of one more call.
-- **Poll cost while a PR is failing** → one extra GraphQL call per refresh cycle, only during failures, with the existing 32MB buffer as backstop (overflow degrades to gloss-only rather than retrying reduced, unlike counts). Green PRs pay nothing.
-- **Payload includes steps/annotations for passed runs too** (the contexts connection cannot filter by conclusion) → bounded by the 100-context page and per-run caps; passed-run detail is parsed then discarded at attach time.
+- **Poll cost while a PR is failing** → up to three GraphQL requests per refresh cycle (one per contexts page), only during failures, with the existing 32MB buffer as backstop (overflow keeps earlier pages' detail rather than retrying reduced, unlike counts). Green PRs pay nothing.
+- **Payload includes steps/annotations for passed runs too** (the contexts connection cannot filter by conclusion) → bounded by the 300-context pagination cap and per-run caps; passed-run detail is parsed then discarded at attach time.
 - **Jobs with more than 20 steps, or rollups over 300 contexts, lose step/annotation detail** → accepted: gloss + link remain, caps keep the poll payload predictable; raising caps is a constant change later.
 - **Generic annotations** (`Process completed with exit code 1.`) → the step line covers Actions; non-Actions failures with only generic annotations still show gloss + raw tokens + link, no worse than today.
 - **Hostile annotation/step/workflow text** → sanitized and length-capped in `model.ts` parse/helpers before storage; plain rows have no markup surface; render tests cover controls/bidi.

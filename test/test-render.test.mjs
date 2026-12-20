@@ -2245,6 +2245,10 @@ test("checks preview degrades to gloss-only rows without detail and renders host
 		const dialogSetup = await renderDialog(setup.__harness);
 		try {
 			const frame = await pollFor(dialogSetup, (text) => text.includes("CI · failed · 12m"));
+			assert.ok(
+				frame.includes("CI · failed · 12m"),
+				"degraded row still shows its gloss (pollFor timeout must not pass silently)",
+			);
 			assert.ok(frame.includes("lint"), "degraded row keeps its name");
 			assert.ok(frame.includes("FAILURE"), "degraded row keeps raw tokens");
 			assert.ok(!frame.includes("Step failed:"), "degraded row invents no step");
@@ -2378,6 +2382,10 @@ test("checks preview keeps failure detail frozen behind a refresh and wraps long
 				// The gh call starting is not the snapshot publishing; let the refresh settle
 				// so the reopened preview captures the refreshed snapshot, not the old one.
 				await settle(setup, 1500);
+				assert.ok(
+					ghCalls(dir).filter((line) => line.includes("commits(last: 1)")).length > before,
+					"refresh must have fetched check detail again before reopening",
+				);
 				const againAt = findTextExact(setup.captureSpans(), "2 failed");
 				assert.ok(againAt, "failed count must be visible after refresh");
 				await setup.mockMouse.click(againAt.x, againAt.y, 0);

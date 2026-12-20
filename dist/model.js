@@ -1112,22 +1112,60 @@ export function checkLinkOf(check) {
     }
     return undefined;
 }
+function isFailedCheckRun(check) {
+    return checkStatusOf(check) === "failed" && check.__typename !== "StatusContext";
+}
 function hasFailedCheckRun(rollup) {
-    return rollup.some((check) => checkStatusOf(check) === "failed" && check.__typename !== "StatusContext");
+    return rollup.some(isFailedCheckRun);
+}
+function jobIdOf(url) {
+    if (!url) {
+        return undefined;
+    }
+    const job = /\/job\/(\d+)(?:[/?#]|$)/.exec(url);
+    return job?.[1] ? Number(job[1]) : undefined;
+}
+function groupBy(items, keyOf) {
+    const grouped = new Map();
+    for (const item of items) {
+        const key = keyOf(item);
+        if (key === undefined) {
+            continue;
+        }
+        const group = grouped.get(key);
+        if (group) {
+            group.push(item);
+        }
+        else {
+            grouped.set(key, [item]);
+        }
+    }
+    return grouped;
+}
+function uniqueOf(matches) {
+    return matches?.length === 1 ? matches[0] : undefined;
 }
 export function attachCheckDetails(rollup, details) {
+    // detailsUrl is not a unique identity: integrators may share one URL (or fall back
+    // to a homepage) across runs, so ambiguous matches stay gloss-only instead of
+    // showing another run's annotations under this row.
+    const eligible = rollup.filter(isFailedCheckRun);
+    const rollupByUrl = groupBy(eligible, (check) => check.detailsUrl?.trim() || undefined);
+    const rollupByJob = groupBy(eligible, (check) => jobIdOf(check.detailsUrl));
+    const detailsByUrl = groupBy(details, (detail) => detail.detailsUrl);
+    const detailsByJob = groupBy(details, (detail) => detail.databaseId);
     return rollup.map((check) => {
-        if (checkStatusOf(check) !== "failed" || check.__typename === "StatusContext") {
+        if (!isFailedCheckRun(check)) {
             return check;
         }
         const url = check.detailsUrl?.trim();
-        let detail = url ? details.find((entry) => entry.detailsUrl === url) : undefined;
+        let detail = url && rollupByUrl.get(url)?.length === 1 ? uniqueOf(detailsByUrl.get(url)) : undefined;
         if (!detail && url) {
-            const job = /\/job\/(\d+)(?:[/?#]|$)/.exec(url);
-            if (job?.[1]) {
-                const jobId = Number(job[1]);
-                detail = details.find((entry) => entry.databaseId === jobId);
-            }
+            const jobId = jobIdOf(url);
+            detail =
+                jobId !== undefined && rollupByJob.get(jobId)?.length === 1
+                    ? uniqueOf(detailsByJob.get(jobId))
+                    : undefined;
         }
         if (!detail) {
             return check;

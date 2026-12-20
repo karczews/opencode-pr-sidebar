@@ -1308,6 +1308,36 @@ test("attachCheckDetails joins failed runs by URL, never by name, and discards o
 	assert.equal(fallback[0]?.failedStep, "Fallback step");
 });
 
+test("attachCheckDetails leaves ambiguous shared-URL matches gloss-only", () => {
+	const shared = "https://example.com/integrator/homepage";
+	const entry = (name: string): CheckEntry => ({
+		__typename: "CheckRun",
+		name,
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		detailsUrl: shared,
+	});
+	const node = (databaseId: number, step: string) => ({
+		...detailNode,
+		databaseId,
+		detailsUrl: shared,
+		steps: { nodes: [{ name: step, conclusion: "FAILURE", number: 1 }] },
+	});
+	const twoDetails = attachCheckDetails(
+		[entry("one"), entry("two")],
+		parseCheckDetails(detailPayload([node(1, "Step A"), node(2, "Step B")])),
+	);
+	assert.equal(twoDetails[0]?.failedStep, undefined);
+	assert.equal(twoDetails[1]?.failedStep, undefined);
+	assert.equal(twoDetails[0]?.annotations, undefined);
+	const oneDetail = attachCheckDetails(
+		[entry("one"), entry("two")],
+		parseCheckDetails(detailPayload([node(1, "Step A")])),
+	);
+	assert.equal(oneDetail[0]?.failedStep, undefined, "two rows sharing one URL stay gloss-only");
+	assert.equal(oneDetail[1]?.failedStep, undefined);
+});
+
 test("fetchCheckDetails returns parsed detail and degrades to none on any failure", async () => {
 	const calls: { file: string; args: string[]; maxBuffer?: number }[] = [];
 	const ok: Execute = async (file, args, opts) => {
