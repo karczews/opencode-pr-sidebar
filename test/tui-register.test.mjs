@@ -117,7 +117,7 @@ test("setup() claims the sidebar slot, palette commands, and lifecycle events", 
 			options: {},
 			location: { directory: "/tmp" },
 			app: { version: "0.0.0", channel: "test" },
-			renderer: {},
+			renderer: { clearSelection: () => {} },
 			client: {},
 			data: {
 				on: (type, handler) => {
@@ -142,6 +142,15 @@ test("setup() claims the sidebar slot, palette commands, and lifecycle events", 
 					return () => {};
 				},
 				toast: { show: () => {} },
+				dialog: {
+					show: () => {},
+					set: () => {},
+					clear: () => {},
+					alert: async () => {},
+					confirm: async () => true,
+					prompt: async () => undefined,
+					select: async () => undefined,
+				},
 			},
 		};
 		const cleanup = await plugin.setup(context);

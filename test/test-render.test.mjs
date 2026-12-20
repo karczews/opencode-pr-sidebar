@@ -46,9 +46,127 @@ const COUNTS = {
 	data: {
 		repository: {
 			pullRequest: {
-				comments: { totalCount: 1 },
-				reviews: { totalCount: 2 },
-				reviewThreads: { totalCount: 1, nodes: [{ isResolved: false }] },
+				comments: {
+					totalCount: 1,
+					nodes: [
+						{
+							author: { login: "alice" },
+							createdAt: "2026-12-19T10:00:00Z",
+							body: "General discussion",
+						},
+					],
+				},
+				reviews: {
+					totalCount: 2,
+					nodes: [
+						{
+							author: { login: "bob" },
+							state: "APPROVED",
+							createdAt: "2026-12-19T11:00:00Z",
+							body: "Looks good",
+						},
+						{
+							author: { login: "carol" },
+							state: "COMMENTED",
+							createdAt: "2026-12-19T11:05:00Z",
+							body: "",
+						},
+					],
+				},
+				reviewThreads: {
+					totalCount: 2,
+					nodes: [
+						{
+							isResolved: false,
+							path: "src/login.ts",
+							comments: {
+								totalCount: 2,
+								nodes: [
+									{
+										author: { login: "dave" },
+										createdAt: "2026-12-19T12:00:00Z",
+										body: "Unresolved root",
+									},
+									{
+										author: { login: "erin" },
+										createdAt: "2026-12-19T12:10:00Z",
+										body: "Reply detail",
+									},
+								],
+							},
+						},
+						{
+							isResolved: true,
+							path: "src/logout.ts",
+							comments: {
+								totalCount: 1,
+								nodes: [
+									{
+										author: { login: "frank" },
+										createdAt: "2026-12-19T13:00:00Z",
+										body: "Resolved note",
+									},
+								],
+							},
+						},
+					],
+				},
+			},
+		},
+	},
+};
+
+const EMPTY_COUNTS = {
+	data: {
+		repository: {
+			pullRequest: {
+				comments: { totalCount: 0, nodes: [] },
+				reviews: { totalCount: 0, nodes: [] },
+				reviewThreads: { totalCount: 0, nodes: [] },
+			},
+		},
+	},
+};
+
+const TRUNCATED_COUNTS = {
+	data: {
+		repository: {
+			pullRequest: {
+				comments: {
+					totalCount: 250,
+					nodes: [
+						{
+							author: { login: "alice" },
+							createdAt: "2026-12-19T10:00:00Z",
+							body: "First page comment",
+						},
+					],
+				},
+				reviews: { totalCount: 7, nodes: [] },
+				reviewThreads: {
+					totalCount: 120,
+					nodes: [
+						{
+							isResolved: false,
+							path: "src/page.ts",
+							comments: {
+								totalCount: 9,
+								nodes: [
+									{
+										author: { login: "dave" },
+										createdAt: "2026-12-19T12:00:00Z",
+										body: "Thread page",
+									},
+									{
+										author: { login: "erin" },
+										createdAt: "2026-12-19T12:10:00Z",
+										body: "Reply page",
+									},
+								],
+							},
+						},
+					],
+				},
 			},
 		},
 	},
@@ -59,6 +177,7 @@ function setupWorktree({
 	branch = "feature",
 	gh = "ok",
 	pr = {},
+	counts = COUNTS,
 	trackedRepo = null,
 	trackedRemoteUrl = null,
 } = {}) {
@@ -122,7 +241,7 @@ function setupWorktree({
 		writeFileSync(join(bin, "gh"), `${script}\n`, { mode: 0o775 });
 
 		writeFileSync(join(dir, "pr.json"), JSON.stringify([{ ...PR_VIEW, ...pr }]));
-		writeFileSync(join(dir, "counts.json"), JSON.stringify(COUNTS));
+		writeFileSync(join(dir, "counts.json"), JSON.stringify(counts));
 	}
 	return { dir, repoDir, bin };
 }
@@ -265,11 +384,23 @@ async function setupPlugin(directory, toasts = []) {
 	const slots = [];
 	const layers = [];
 	const events = [];
+	const dialog = {
+		opens: [],
+		sets: [],
+		clears: 0,
+		events: [],
+	};
+	let selectionClears = 0;
 	const context = {
 		options: {},
 		location: { directory },
 		app: { version: "0.0.0", channel: "test" },
-		renderer: {},
+		renderer: {
+			clearSelection: () => {
+				selectionClears++;
+				dialog.events.push("clearSelection");
+			},
+		},
 		client: {},
 		data: {
 			on: (type, handler) => {
@@ -296,6 +427,24 @@ async function setupPlugin(directory, toasts = []) {
 			toast: {
 				show: (options) => toasts.push(options),
 			},
+			dialog: {
+				show: (render) => {
+					dialog.opens.push({ render });
+					dialog.events.push("dialog.show");
+				},
+				set: (options) => {
+					dialog.sets.push(options);
+					dialog.events.push("dialog.set");
+				},
+				clear: () => {
+					dialog.clears++;
+					dialog.events.push("dialog.clear");
+				},
+				alert: async () => {},
+				confirm: async () => true,
+				prompt: async () => undefined,
+				select: async () => undefined,
+			},
 		},
 	};
 	const cleanup = await plugin.setup(context);
@@ -306,6 +455,11 @@ async function setupPlugin(directory, toasts = []) {
 		cleanup,
 		layers,
 		events,
+		dialog,
+		toasts,
+		get selectionClears() {
+			return selectionClears;
+		},
 	};
 }
 
@@ -366,6 +520,38 @@ function findText(spans, needle) {
 		}
 	}
 	return null;
+}
+
+function findTextExact(spans, needle) {
+	for (let y = 0; y < spans.lines.length; y++) {
+		let x = 0;
+		for (const span of spans.lines[y].spans) {
+			if (typeof span.text === "string" && span.text.includes(needle)) {
+				const offset = span.text.indexOf(needle);
+				return { x: x + offset + 1, y };
+			}
+			x += span.width || span.text.length;
+		}
+	}
+	return null;
+}
+
+function spanFor(spans, needle) {
+	const at = findText(spans, needle);
+	assert.ok(at, `missing ${JSON.stringify(needle)}`);
+	const line = spans.lines[at.y];
+	const span = line.spans.find(
+		(candidate) => typeof candidate.text === "string" && candidate.text.includes(needle),
+	);
+	assert.ok(span, `missing span ${JSON.stringify(needle)}`);
+	return { at, span };
+}
+
+async function renderDialog(harness) {
+	const opened = harness.dialog.opens.at(-1);
+	assert.ok(opened, "dialog must be shown");
+	const { testRender } = await import("@opentui/solid");
+	return await testRender(opened.render, { width: 100, height: 60 });
 }
 
 function findTextOnRow(spans, needle, y) {
@@ -449,7 +635,7 @@ test("sidebar card renders every P0 field for the current-branch PR", async () =
 			"+20",
 			"-3",
 			"2 files",
-			"1 unresolved / 4 total",
+			"1 unresolved / 5 total",
 			"Updated",
 			"Checked",
 			"Refresh",
@@ -730,6 +916,276 @@ test("sidebar card makes only the PR number a link", async () => {
 	});
 });
 
+test("comment counts are hoverable left-click targets without layout shift", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const before = await capture(setup);
+		assert.ok(before.includes("1 unresolved / 5 total"));
+		const { TextAttributes } = await import("@opentui/core");
+		const initial = setup.captureSpans();
+		const unresolved = spanFor(initial, "1 unresolved");
+		const total = spanFor(initial, "5 total comments");
+		const totalAt = findTextExact(initial, "5 total comments");
+		assert.ok(totalAt, "total target must be visible");
+		for (const { span } of [unresolved, total]) {
+			assert.ok(!(span.attributes & TextAttributes.UNDERLINE), "counts start unlined");
+			assert.deepEqual(span.fg.toInts(), [...TONE_RGB.muted, 255], "counts start muted");
+		}
+		await setup.mockMouse.moveTo(unresolved.at.x, unresolved.at.y);
+		await setup.flush();
+		const hovered = spanFor(setup.captureSpans(), "1 unresolved");
+		assert.ok(hovered.span.attributes & TextAttributes.UNDERLINE, "hover underlines target");
+		assert.deepEqual(hovered.span.fg.toInts(), [...LINK_RGB, 255], "hover uses link color");
+		assert.equal(await capture(setup), before, "hover must not shift layout");
+		await setup.mockMouse.moveTo(98, 38);
+		await setup.flush();
+		const left = spanFor(setup.captureSpans(), "1 unresolved");
+		assert.ok(!(left.span.attributes & TextAttributes.UNDERLINE), "leaving clears hover");
+		await setup.mockMouse.moveTo(totalAt.x, totalAt.y);
+		await setup.flush();
+		const hoveredTotal = spanFor(setup.captureSpans(), "5 total comments");
+		assert.ok(hoveredTotal.span.attributes & TextAttributes.UNDERLINE, "total hovers too");
+		assert.deepEqual(hoveredTotal.span.fg.toInts(), [...LINK_RGB, 255]);
+		assert.equal(await capture(setup), before, "total hover must not shift layout");
+		await setup.mockMouse.moveTo(98, 38);
+		await setup.flush();
+		const harness = setup.__harness;
+		await setup.mockMouse.click(totalAt.x, totalAt.y, 2);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 0, "right click must not open preview");
+		await setup.mockMouse.click(totalAt.x, totalAt.y, 1);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 0, "middle click must not open preview");
+		await setup.mockMouse.click(unresolved.at.x, unresolved.at.y, 0);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 1, "left click opens preview");
+		assert.deepEqual(harness.dialog.sets, [{ size: "xlarge", centered: true }]);
+		assert.deepEqual(harness.dialog.events, ["clearSelection", "dialog.show", "dialog.set"]);
+		const after = await capture(setup);
+		assert.equal(after, before, "opening preview must not reflow sidebar");
+		assert.ok(!after.includes("Unresolved root"), "preview body stays out of sidebar");
+		assert.equal(harness.toasts.length, 0, "count click must not toast");
+		await setup.mockMouse.click(totalAt.x, totalAt.y, 0);
+		await setup.flush();
+		assert.equal(harness.dialog.opens.length, 2, "total count is its own target");
+	});
+});
+
+test("unresolved count opens an unresolved-only preview dialog", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const at = findTextExact(setup.captureSpans(), "1 unresolved");
+		assert.ok(at, "unresolved count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const harness = setup.__harness;
+		const dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(
+				dialogSetup,
+				(text) => text.includes("Unresolved review threads") && text.includes("Unresolved root"),
+			);
+			for (const expected of [
+				"Unresolved review threads",
+				"src/login.ts",
+				"@dave",
+				"Unresolved root",
+				"@erin",
+				"Reply detail",
+				"Close (esc)",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+			for (const absent of [
+				"General discussion",
+				"Looks good",
+				"Resolved note",
+				"src/logout.ts",
+				"General comments",
+				"APPROVED",
+			]) {
+				assert.ok(!frame.includes(absent), `must omit ${JSON.stringify(absent)}`);
+			}
+			const modal = harness.layers.filter((layer) => layer.mode === "modal").at(-1);
+			assert.ok(modal, "dialog must register its own modal layer");
+			assert.equal(modal.priority, 10);
+			assert.ok(modal.commands.some((command) => command.bind === "escape"));
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("total count opens an all-comments preview dialog", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const at = findTextExact(setup.captureSpans(), "5 total comments");
+		assert.ok(at, "total count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const harness = setup.__harness;
+		const dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(
+				dialogSetup,
+				(text) => text.includes("General comments") && text.includes("Resolved note"),
+			);
+			for (const expected of [
+				"All comments",
+				"General comments",
+				"@alice",
+				"General discussion",
+				"Reviews",
+				"@bob",
+				"APPROVED",
+				"Looks good",
+				"No review body.",
+				"Review threads",
+				"src/login.ts",
+				"Unresolved root",
+				"Reply from @erin",
+				"Reply detail",
+				"src/logout.ts",
+				"resolved",
+				"Resolved note",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("comment preview shows explicit empty and truncated states", async () => {
+	await runCase({ counts: EMPTY_COUNTS }, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		let at = findTextExact(setup.captureSpans(), "0 unresolved");
+		assert.ok(at, "unresolved count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		let dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) =>
+				text.includes("No unresolved review threads"),
+			);
+			assert.ok(frame.includes("No unresolved review threads"));
+		} finally {
+			await dialogSetup.dispose();
+		}
+		at = findTextExact(setup.captureSpans(), "0 total comments");
+		assert.ok(at, "total count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("No comments"));
+			assert.ok(frame.includes("No comments"));
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+	await runCase({ counts: TRUNCATED_COUNTS }, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const at = findTextExact(setup.captureSpans(), "377 total comments");
+		assert.ok(at, "truncated total count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(
+				dialogSetup,
+				(text) =>
+					text.includes("Showing first 1 of 250 comments") &&
+					text.includes("Showing first 2 of 9 thread comments"),
+			);
+			for (const expected of [
+				"Showing first 1 of 250 comments",
+				"Showing first 0 of 7 reviews",
+				"Showing first 1 of 120 review threads",
+				"Showing first 2 of 9 thread comments",
+			]) {
+				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
+			}
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("comment preview Escape and close dismiss without changing the sidebar", async () => {
+	await runCase({}, async (setup) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const baseline = await capture(setup);
+		const harness = setup.__harness;
+		let at = findTextExact(setup.captureSpans(), "1 unresolved");
+		assert.ok(at, "unresolved count must be visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		assert.deepEqual(harness.dialog.events, ["clearSelection", "dialog.show", "dialog.set"]);
+		let dialogSetup = await renderDialog(harness);
+		try {
+			await pollFor(dialogSetup, (text) => text.includes("Unresolved root"));
+			const modal = harness.layers.filter((layer) => layer.mode === "modal").at(-1);
+			assert.ok(modal, "dialog must register its own modal layer");
+			assert.equal(modal.priority, 10);
+			const escapeCommand = modal.commands.find((command) => command.bind === "escape");
+			assert.ok(escapeCommand, "modal layer must bind escape");
+			escapeCommand.run();
+			assert.equal(harness.dialog.clears, 1);
+			assert.equal(harness.selectionClears, 2);
+			assert.deepEqual(harness.dialog.events.slice(-2), ["clearSelection", "dialog.clear"]);
+			assert.equal(await capture(setup), baseline, "sidebar unchanged after escape");
+		} finally {
+			await dialogSetup.dispose();
+		}
+		at = findTextExact(setup.captureSpans(), "1 unresolved");
+		assert.ok(at, "unresolved count must remain visible");
+		await setup.mockMouse.click(at.x, at.y, 0);
+		await setup.flush();
+		const clearsBefore = harness.dialog.clears;
+		const selectionsBefore = harness.selectionClears;
+		dialogSetup = await renderDialog(harness);
+		try {
+			const frame = await pollFor(dialogSetup, (text) => text.includes("Close (esc)"));
+			assert.ok(frame.includes("Close (esc)"));
+			const closeAt = findTextExact(dialogSetup.captureSpans(), "Close (esc)");
+			assert.ok(closeAt, "close affordance must be visible");
+			await dialogSetup.mockMouse.click(closeAt.x, closeAt.y, 0);
+			await dialogSetup.flush();
+			assert.equal(harness.dialog.clears, clearsBefore + 1);
+			assert.equal(harness.selectionClears, selectionsBefore + 1);
+			assert.equal(await capture(setup), baseline, "sidebar unchanged after close");
+		} finally {
+			await dialogSetup.dispose();
+		}
+	});
+});
+
+test("sidebar card reports a refresh failure for malformed comment data", async () => {
+	await runCase(
+		{
+			counts: {
+				data: {
+					repository: {
+						pullRequest: {
+							comments: { totalCount: 0 },
+						},
+					},
+				},
+			},
+		},
+		async (setup) => {
+			const frame = await pollFor(setup, (text) => text.includes("PR refresh failed"));
+			assert.ok(frame.includes("PR refresh failed"));
+			assert.ok(!frame.includes("#42"), "must not show PR with malformed comment data");
+			assert.ok(!frame.includes("No active pull request"));
+		},
+	);
+});
+
 // Each status line must take its color from its tone; MERGE_TONE's unit test pins the
 // tone of every merge line, so one blocker stands in for the rest.
 const TONE_CASES = [
@@ -767,7 +1223,7 @@ test("sidebar card shows a draft PR with its details", async () => {
 			"Review: Approved",
 			"Blocked: draft",
 			"Checks: 1 passed / 1 failed / 0 pending",
-			"1 unresolved / 4 total",
+			"1 unresolved / 5 total",
 		]) {
 			assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
 		}
@@ -813,7 +1269,7 @@ test("sidebar card displays a fork-origin PR when the branch tracks that fork re
 				"Review: Approved",
 				"Ready to merge",
 				"Checks: 1 passed / 1 failed / 0 pending",
-				"1 unresolved / 4 total",
+				"1 unresolved / 5 total",
 			]) {
 				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
 			}
@@ -834,7 +1290,7 @@ test("sidebar card displays a fork-origin PR when the branch tracks the fork URL
 				"Open",
 				"Review: Approved",
 				"Ready to merge",
-				"1 unresolved / 4 total",
+				"1 unresolved / 5 total",
 			]) {
 				assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
 			}

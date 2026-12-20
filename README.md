@@ -86,12 +86,15 @@ notes.
    +-------------------------------------------+
    ```
 
-3. Click the PR number or `Open` to launch the pull request in your browser. When no
+3. Click `4 unresolved` to preview only unresolved review threads, or click `12 total
+   comments` to preview all comments (general comments, reviews, and review threads).
+   Press `Esc` or click `Close (esc)` to dismiss the preview dialog.
+4. Click the PR number or `Open` to launch the pull request in your browser. When no
    browser launcher is available, a toast shows the full URL so you can open it
    manually.
-4. Use `Copy URL` to put the full URL on the clipboard.
-5. Use `Refresh` to update immediately; otherwise the card keeps itself current.
-6. Click the header to collapse or expand the card. `ctrl+p` exposes the same
+5. Use `Copy URL` to put the full URL on the clipboard.
+6. Use `Refresh` to update immediately; otherwise the card keeps itself current.
+7. Click the header to collapse or expand the card. `ctrl+p` exposes the same
    actions as `PR: Open on GitHub`, `PR: Copy URL`, and `PR: Refresh status`.
 
 If the branch has no open pull request, the card shows `No active pull request`.
