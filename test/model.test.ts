@@ -1300,6 +1300,18 @@ test("checksByStatus groups entries in card order without losing any", () => {
 test("checkNameOf and checkOutcomeOf render cleaned row text", () => {
 	assert.equal(checkNameOf({ __typename: "CheckRun", name: "  build\tcheck  " }), "build check");
 	assert.equal(checkNameOf({ __typename: "StatusContext", context: "ci/external" }), "ci/external");
+	assert.equal(
+		checkNameOf({ __typename: "CheckRun", name: "", context: "ci/external" }),
+		"ci/external",
+	);
+	assert.equal(
+		checkNameOf({ __typename: "CheckRun", name: "   ", context: "ci/external" }),
+		"ci/external",
+	);
+	assert.equal(
+		checkNameOf({ __typename: "CheckRun", name: "\u0007", context: "ci/external" }),
+		"ci/external",
+	);
 	assert.equal(checkNameOf({ __typename: "CheckRun", name: "" }), "Unknown check");
 	assert.equal(checkNameOf({}), "Unknown check");
 	assert.equal(
@@ -1335,6 +1347,27 @@ test("checkLinkOf accepts only clean https targets", () => {
 	assert.equal(checkLinkOf({ detailsUrl: "https://github.com/runs/\u0007bell" }), undefined);
 	assert.equal(checkLinkOf({ detailsUrl: "not a url" }), undefined);
 	assert.equal(checkLinkOf({ detailsUrl: "javascript:alert(1)" }), undefined);
+	assert.equal(
+		checkLinkOf({
+			targetUrl: "http://insecure.example/x",
+			detailsUrl: "https://github.com/owner/repo/runs/1",
+		}),
+		"https://github.com/owner/repo/runs/1",
+	);
+	assert.equal(
+		checkLinkOf({ targetUrl: "", detailsUrl: "https://github.com/owner/repo/runs/1" }),
+		"https://github.com/owner/repo/runs/1",
+	);
+	assert.equal(
+		checkLinkOf({ targetUrl: "   ", detailsUrl: "https://github.com/owner/repo/runs/1" }),
+		"https://github.com/owner/repo/runs/1",
+	);
+	assert.equal(
+		checkLinkOf({ targetUrl: "http://insecure.example/x", detailsUrl: "not a url" }),
+		undefined,
+	);
+	assert.equal(checkLinkOf({ detailsUrl: " https://github.com/owner/repo/runs/1 " }), undefined);
+	assert.equal(checkLinkOf({ detailsUrl: "\thttps://github.com/owner/repo/runs/1" }), undefined);
 });
 
 test("checksLineOf summarizes the check counts", () => {

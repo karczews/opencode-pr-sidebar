@@ -1088,7 +1088,7 @@ export function checksByStatus(rollup: CheckEntry[]): Record<CheckStatus, CheckE
 }
 
 export function checkNameOf(check: CheckEntry): string {
-	return clean(check.name ?? check.context ?? "") || "Unknown check";
+	return clean(check.name ?? "") || clean(check.context ?? "") || "Unknown check";
 }
 
 export function checkOutcomeOf(check: CheckEntry): string {
@@ -1099,24 +1099,27 @@ export function checkOutcomeOf(check: CheckEntry): string {
 }
 
 export function checkLinkOf(check: CheckEntry): string | undefined {
-	const raw = check.targetUrl ?? check.detailsUrl;
-	if (!raw) {
-		return undefined;
-	}
-	const value = raw.trim();
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: reject controls and whitespace in host-provided link targets.
-	if (!value || /[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
-		return undefined;
-	}
-	try {
-		const parsed = new URL(value);
-		if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
-			return undefined;
+	for (const raw of [check.targetUrl, check.detailsUrl]) {
+		if (!raw) {
+			continue;
 		}
-	} catch {
-		return undefined;
+		const value = raw;
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: reject controls and whitespace in host-provided link targets.
+		if (!value || /[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
+			continue;
+		}
+		let valid = false;
+		try {
+			const parsed = new URL(value);
+			valid = parsed.protocol === "https:" && !parsed.username && !parsed.password;
+		} catch {
+			valid = false;
+		}
+		if (valid) {
+			return value;
+		}
 	}
-	return value;
+	return undefined;
 }
 
 export function checksLineOf(counts: CheckCounts): string {

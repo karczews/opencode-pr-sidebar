@@ -814,7 +814,7 @@ export function checksByStatus(rollup) {
     return grouped;
 }
 export function checkNameOf(check) {
-    return clean(check.name ?? check.context ?? "") || "Unknown check";
+    return clean(check.name ?? "") || clean(check.context ?? "") || "Unknown check";
 }
 export function checkOutcomeOf(check) {
     const tokens = [check.status, check.conclusion, check.state]
@@ -823,25 +823,28 @@ export function checkOutcomeOf(check) {
     return tokens.join(" · ");
 }
 export function checkLinkOf(check) {
-    const raw = check.targetUrl ?? check.detailsUrl;
-    if (!raw) {
-        return undefined;
-    }
-    const value = raw.trim();
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: reject controls and whitespace in host-provided link targets.
-    if (!value || /[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
-        return undefined;
-    }
-    try {
-        const parsed = new URL(value);
-        if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
-            return undefined;
+    for (const raw of [check.targetUrl, check.detailsUrl]) {
+        if (!raw) {
+            continue;
+        }
+        const value = raw;
+        // biome-ignore lint/suspicious/noControlCharactersInRegex: reject controls and whitespace in host-provided link targets.
+        if (!value || /[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
+            continue;
+        }
+        let valid = false;
+        try {
+            const parsed = new URL(value);
+            valid = parsed.protocol === "https:" && !parsed.username && !parsed.password;
+        }
+        catch {
+            valid = false;
+        }
+        if (valid) {
+            return value;
         }
     }
-    catch {
-        return undefined;
-    }
-    return value;
+    return undefined;
 }
 export function checksLineOf(counts) {
     if (counts.passed + counts.failed + counts.pending + counts.skipped === 0) {

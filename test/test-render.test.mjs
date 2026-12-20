@@ -1629,6 +1629,7 @@ test("checks preview groups all statuses and filters pending and skipped", async
 				"build",
 				"SUCCESS",
 				"ci/external",
+				"status.example.com/builds/9",
 				"lint",
 				"FAILURE",
 				"test",
@@ -1921,72 +1922,96 @@ test("checks preview Open launches each run target without closing the dialog", 
 			detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
 		},
 		{ __typename: "CheckRun", name: "plain", status: "COMPLETED", conclusion: "SUCCESS" },
+		{
+			__typename: "StatusContext",
+			context: "ci/external",
+			state: "SUCCESS",
+			targetUrl: "https://status.example.com/builds/9",
+		},
 	];
 	await runCase({ pr: { statusCheckRollup: dupRollup } }, async (setup, { dir }) => {
-		await pollFor(setup, (text) => text.includes("Example smoke PR"));
-		const log = join(dir, "opened.log");
-		const stub = (body) => `#!/bin/sh\necho "$@" >> ${log}\n${body}\n`;
-		for (const launcher of ["open", "xdg-open"]) {
-			writeFileSync(join(dir, "bin", launcher), stub("exit 0"), { mode: 0o775 });
-		}
-		const at = findTextExact(setup.captureSpans(), "3 passed");
-		assert.ok(at, "passed count must be visible");
-		await setup.mockMouse.click(at.x, at.y, 0);
-		await setup.flush();
-		const harness = setup.__harness;
-		const dialogSetup = await renderDialog(harness);
-		const readLog = () => {
-			try {
-				return readFileSync(log, "utf8");
-			} catch {
-				return "";
-			}
-		};
-		const waitForLog = async (needle) => {
-			const deadline = Date.now() + 15_000;
-			while (!readLog().includes(needle) && Date.now() < deadline) {
-				await dialogSetup.flush();
-				await sleep(100);
-			}
-			return readLog();
-		};
+		// Headless Linux makes openBrowser bail before invoking the stub launchers.
+		const previousDisplay = process.env.DISPLAY;
+		process.env.DISPLAY = ":99";
 		try {
-			await pollFor(dialogSetup, (text) => text.includes("Passed checks"));
-			let opens = findAllTextExact(dialogSetup.captureSpans(), "Open");
-			assert.equal(opens.length, 2, "only rows with a valid target get an Open affordance");
-			await dialogSetup.mockMouse.click(opens[0].x, opens[0].y, 2);
-			await dialogSetup.flush();
-			await sleep(300);
-			assert.equal(readLog(), "", "right click must not open the browser");
-			await dialogSetup.mockMouse.click(opens[0].x, opens[0].y, 0);
-			assert.ok(
-				(await waitForLog("runs/111/job/1")).includes("runs/111/job/1"),
-				"first Open launches the first run target",
-			);
-			assert.equal(harness.dialog.clears, 0, "opening a run must not dismiss the dialog");
-			opens = findAllTextExact(dialogSetup.captureSpans(), "Open");
-			await dialogSetup.mockMouse.click(opens[1].x, opens[1].y, 0);
-			assert.ok(
-				(await waitForLog("runs/222/job/2")).includes("runs/222/job/2"),
-				"second Open launches the second run target",
-			);
-			assert.equal(harness.dialog.clears, 0, "dialog stays open after the second Open");
+			await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			const log = join(dir, "opened.log");
+			const stub = (body) => `#!/bin/sh\necho "$@" >> ${log}\n${body}\n`;
 			for (const launcher of ["open", "xdg-open"]) {
-				writeFileSync(join(dir, "bin", launcher), stub("exit 1"), { mode: 0o775 });
+				writeFileSync(join(dir, "bin", launcher), stub("exit 0"), { mode: 0o775 });
 			}
-			await dialogSetup.mockMouse.click(opens[0].x, opens[0].y, 0);
-			const toastDeadline = Date.now() + 15_000;
-			while (harness.toasts.length === 0 && Date.now() < toastDeadline) {
+			const at = findTextExact(setup.captureSpans(), "4 passed");
+			assert.ok(at, "passed count must be visible");
+			await setup.mockMouse.click(at.x, at.y, 0);
+			await setup.flush();
+			const harness = setup.__harness;
+			const dialogSetup = await renderDialog(harness);
+			const readLog = () => {
+				try {
+					return readFileSync(log, "utf8");
+				} catch {
+					return "";
+				}
+			};
+			const waitForLog = async (needle) => {
+				const deadline = Date.now() + 15_000;
+				while (!readLog().includes(needle) && Date.now() < deadline) {
+					await dialogSetup.flush();
+					await sleep(100);
+				}
+				return readLog();
+			};
+			try {
+				await pollFor(dialogSetup, (text) => text.includes("Passed checks"));
+				let opens = findAllTextExact(dialogSetup.captureSpans(), "Open");
+				assert.equal(opens.length, 3, "only rows with a valid target get an Open affordance");
+				await dialogSetup.mockMouse.click(opens[0].x, opens[0].y, 2);
 				await dialogSetup.flush();
-				await sleep(100);
+				await sleep(300);
+				assert.equal(readLog(), "", "right click must not open the browser");
+				await dialogSetup.mockMouse.click(opens[0].x, opens[0].y, 0);
+				assert.ok(
+					(await waitForLog("runs/111/job/1")).includes("runs/111/job/1"),
+					"first Open launches the first run target",
+				);
+				assert.equal(harness.dialog.clears, 0, "opening a run must not dismiss the dialog");
+				opens = findAllTextExact(dialogSetup.captureSpans(), "Open");
+				await dialogSetup.mockMouse.click(opens[1].x, opens[1].y, 0);
+				assert.ok(
+					(await waitForLog("runs/222/job/2")).includes("runs/222/job/2"),
+					"second Open launches the second run target",
+				);
+				assert.equal(harness.dialog.clears, 0, "dialog stays open after the second Open");
+				opens = findAllTextExact(dialogSetup.captureSpans(), "Open");
+				await dialogSetup.mockMouse.click(opens[2].x, opens[2].y, 0);
+				assert.ok(
+					(await waitForLog("status.example.com/builds/9")).includes("status.example.com/builds/9"),
+					"StatusContext Open launches its targetUrl",
+				);
+				assert.equal(harness.dialog.clears, 0, "dialog stays open after the StatusContext Open");
+				for (const launcher of ["open", "xdg-open"]) {
+					writeFileSync(join(dir, "bin", launcher), stub("exit 1"), { mode: 0o775 });
+				}
+				await dialogSetup.mockMouse.click(opens[0].x, opens[0].y, 0);
+				const toastDeadline = Date.now() + 15_000;
+				while (harness.toasts.length === 0 && Date.now() < toastDeadline) {
+					await dialogSetup.flush();
+					await sleep(100);
+				}
+				assert.equal(harness.toasts.length, 1, "failed launch must report the fallback");
+				assert.match(harness.toasts[0].message, /Could not launch a browser.*runs\/111\/job\/1/);
+				const frame = await capture(dialogSetup);
+				assert.ok(frame.includes("Passed checks"), "dialog stays open after a failed launch");
+				assert.ok(frame.includes("runs/111/job/1"), "target URL stays visible for manual opening");
+			} finally {
+				await dialogSetup.dispose();
 			}
-			assert.equal(harness.toasts.length, 1, "failed launch must report the fallback");
-			assert.match(harness.toasts[0].message, /Could not launch a browser.*runs\/111\/job\/1/);
-			const frame = await capture(dialogSetup);
-			assert.ok(frame.includes("Passed checks"), "dialog stays open after a failed launch");
-			assert.ok(frame.includes("runs/111/job/1"), "target URL stays visible for manual opening");
 		} finally {
-			await dialogSetup.dispose();
+			if (previousDisplay === undefined) {
+				delete process.env.DISPLAY;
+			} else {
+				process.env.DISPLAY = previousDisplay;
+			}
 		}
 	});
 });

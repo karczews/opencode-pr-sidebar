@@ -116,7 +116,7 @@ The system SHALL open a centered xlarge preview dialog filtered to one status wh
 - **THEN** it appears in the pending group and in a pending-filtered preview showing its raw status and conclusion tokens, and is never presented as passed or failed.
 
 ### Requirement: Open a check run from the preview
-The system SHALL provide a per-row open affordance in the checks preview only for checks with a valid link target, opening that specific run in the browser while leaving the dialog open. Checks without a valid target SHALL show no open affordance, and the target URL SHALL remain visible as row text for manual opening.
+The system SHALL provide a per-row open affordance in the checks preview only for checks with a valid link target, opening that specific run in the browser while leaving the dialog open. For a check with a valid target, the validated URL SHALL remain visible as row text for manual opening. For a check without a valid target, the row SHALL show neither an open affordance nor the invalid or missing URL.
 
 #### Scenario: Open a specific run
 - **WHEN** the user left-clicks a row's open affordance and the check has a valid link target
