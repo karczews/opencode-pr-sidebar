@@ -1923,6 +1923,13 @@ test("checks preview Open launches each run target without closing the dialog", 
 		},
 		{ __typename: "CheckRun", name: "plain", status: "COMPLETED", conclusion: "SUCCESS" },
 		{
+			__typename: "CheckRun",
+			name: "broken",
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			detailsUrl: "http://insecure.example/x",
+		},
+		{
 			__typename: "StatusContext",
 			context: "ci/external",
 			state: "SUCCESS",
@@ -1940,7 +1947,7 @@ test("checks preview Open launches each run target without closing the dialog", 
 			for (const launcher of ["open", "xdg-open"]) {
 				writeFileSync(join(dir, "bin", launcher), stub("exit 0"), { mode: 0o775 });
 			}
-			const at = findTextExact(setup.captureSpans(), "4 passed");
+			const at = findTextExact(setup.captureSpans(), "5 passed");
 			assert.ok(at, "passed count must be visible");
 			await setup.mockMouse.click(at.x, at.y, 0);
 			await setup.flush();
@@ -1963,6 +1970,11 @@ test("checks preview Open launches each run target without closing the dialog", 
 			};
 			try {
 				await pollFor(dialogSetup, (text) => text.includes("Passed checks"));
+				const initialFrame = await capture(dialogSetup);
+				assert.ok(
+					!initialFrame.includes("insecure.example"),
+					"invalid target URL text is hidden in the preview",
+				);
 				let opens = findAllTextExact(dialogSetup.captureSpans(), "Open");
 				assert.equal(opens.length, 3, "only rows with a valid target get an Open affordance");
 				await dialogSetup.mockMouse.click(opens[0].x, opens[0].y, 2);
