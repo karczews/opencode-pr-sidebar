@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.3.0...v0.4.0) (2026-12-20)
+
+
+### Features
+
+* **pr-sidebar:** preview checks in dialog on count click ([#69](https://github.com/karczews/opencode-pr-sidebar/issues/69)) ([5974de7](https://github.com/karczews/opencode-pr-sidebar/commit/5974de7146865fcc8611079fa18d4df13b84d629))
+
 ## [0.3.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.2.2...v0.3.0) (2026-12-20)
 
 
