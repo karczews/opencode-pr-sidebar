@@ -2467,7 +2467,10 @@ test("checks preview keeps failure detail frozen behind a refresh and wraps long
 				// loading:true is emitted before any gh call of this cycle and
 				// loading:false only in the finally after the pr publish, so once the
 				// detail call has started, "Refreshing" disappearing proves the
-				// refresh published. Frozen asserts below run after this point.
+				// refresh published. Flush first so the loading:true frame is rendered
+				// (the predicate is also true on the stale pre-refresh frame).
+				// Frozen asserts below run after this point.
+				await setup.flush();
 				await pollFor(setup, (text) => !text.includes("Refreshing"), {
 					label: "refresh finished publishing (loading cleared)",
 				});
