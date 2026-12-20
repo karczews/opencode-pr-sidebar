@@ -379,9 +379,9 @@ const FULL_COUNT_PAGES: CountsQueryPages = {
 // When bodies push the full response past the output buffer, retry with at
 // most 102 bodies while keeping thread resolution data for the first page.
 const FALLBACK_COUNT_PAGES: CountsQueryPages = {
+	...FULL_COUNT_PAGES,
 	comments: 1,
 	reviews: 1,
-	threads: THREAD_PAGE_SIZE,
 	threadComments: 1,
 };
 
@@ -420,18 +420,13 @@ export function countsQuery(ref: PRRef): string {
 	return countsQueryWithPages(ref, FULL_COUNT_PAGES);
 }
 
-function fallbackCountsQuery(ref: PRRef): string {
-	return countsQueryWithPages(ref, FALLBACK_COUNT_PAGES);
-}
-
 function isOutputOverflow(error: unknown): boolean {
 	if (!isRecord(error)) {
 		return false;
 	}
-	const detail = error as { code?: unknown; message?: unknown };
 	return (
-		detail.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
-		/maxBuffer length exceeded/i.test(String(detail.message ?? ""))
+		error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
+		/maxBuffer length exceeded/i.test(String(error.message ?? ""))
 	);
 }
 
@@ -460,7 +455,12 @@ export async function fetchCounts(
 		if (signal.aborted || !isOutputOverflow(error)) {
 			throw error;
 		}
-		return executeCountsQuery(fallbackCountsQuery(ref), directory, signal, execute);
+		return executeCountsQuery(
+			countsQueryWithPages(ref, FALLBACK_COUNT_PAGES),
+			directory,
+			signal,
+			execute,
+		);
 	}
 }
 
@@ -755,12 +755,7 @@ export function parseCounts(text: string): ParsedCounts {
 	const threads = parseConnection(pr.reviewThreads, "reviewThreads");
 	const parsedThreads = threads.nodes.map((entry) => parseThreadNode(entry));
 	// Lower bound over the first page when totalCount exceeds the fetched nodes.
-	let unresolved = 0;
-	for (const thread of parsedThreads) {
-		if (!thread.isResolved) {
-			unresolved++;
-		}
-	}
+	const unresolved = parsedThreads.filter((thread) => !thread.isResolved).length;
 	return {
 		unresolvedThreads: unresolved,
 		totalComments: comments.totalCount + reviews.totalCount + threads.totalCount,
@@ -857,8 +852,7 @@ function closeUnclosedFences(body: string): string {
 			open = openFenceOn(line);
 			continue;
 		}
-		const current = open;
-		if (closesFence(line, current)) {
+		if (closesFence(line, open)) {
 			open = undefined;
 		}
 	}
@@ -876,18 +870,18 @@ function bodyOrPlaceholder(value: string, placeholder: string): string {
 	return closeUnclosedFences(body);
 }
 
-function commentMarkdown(comment: PreviewComment, index: number, placeholder: string): string {
+function commentMarkdown(comment: PreviewComment, index: number): string {
 	const author = clean(comment.author) || "unknown";
-	const label = index === 0 ? `**@${author}**` : `**Reply from @${author}**`;
+	const first = index === 0;
+	const label = first ? `**@${author}**` : `**Reply from @${author}**`;
+	const placeholder = first ? "_No comment body._" : "_No reply body._";
 	return `${label} · ${formatPreviewTimestamp(comment.createdAt)}\n\n${bodyOrPlaceholder(comment.body, placeholder)}`;
 }
 
 function threadMarkdown(thread: PreviewThread): string {
 	const path = inlineCode(clean(thread.path) || "unknown path");
 	const state = thread.isResolved ? "resolved" : "unresolved";
-	const entries = thread.comments.map((comment, index) =>
-		commentMarkdown(comment, index, index === 0 ? "_No comment body._" : "_No reply body._"),
-	);
+	const entries = thread.comments.map((comment, index) => commentMarkdown(comment, index));
 	if (entries.length === 0) {
 		entries.push("_No comments in this thread._");
 	}

@@ -231,9 +231,9 @@ const FULL_COUNT_PAGES = {
 // When bodies push the full response past the output buffer, retry with at
 // most 102 bodies while keeping thread resolution data for the first page.
 const FALLBACK_COUNT_PAGES = {
+    ...FULL_COUNT_PAGES,
     comments: 1,
     reviews: 1,
-    threads: THREAD_PAGE_SIZE,
     threadComments: 1,
 };
 function countsQueryWithPages(ref, pages) {
@@ -269,16 +269,12 @@ function countsQueryWithPages(ref, pages) {
 export function countsQuery(ref) {
     return countsQueryWithPages(ref, FULL_COUNT_PAGES);
 }
-function fallbackCountsQuery(ref) {
-    return countsQueryWithPages(ref, FALLBACK_COUNT_PAGES);
-}
 function isOutputOverflow(error) {
     if (!isRecord(error)) {
         return false;
     }
-    const detail = error;
-    return (detail.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
-        /maxBuffer length exceeded/i.test(String(detail.message ?? "")));
+    return (error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
+        /maxBuffer length exceeded/i.test(String(error.message ?? "")));
 }
 async function executeCountsQuery(query, directory, signal, execute) {
     return execute("gh", ["api", "graphql", "-f", `query=${query}`], {
@@ -295,7 +291,7 @@ export async function fetchCounts(ref, directory, signal, execute = run) {
         if (signal.aborted || !isOutputOverflow(error)) {
             throw error;
         }
-        return executeCountsQuery(fallbackCountsQuery(ref), directory, signal, execute);
+        return executeCountsQuery(countsQueryWithPages(ref, FALLBACK_COUNT_PAGES), directory, signal, execute);
     }
 }
 function isRecord(value) {
@@ -547,12 +543,7 @@ export function parseCounts(text) {
     const threads = parseConnection(pr.reviewThreads, "reviewThreads");
     const parsedThreads = threads.nodes.map((entry) => parseThreadNode(entry));
     // Lower bound over the first page when totalCount exceeds the fetched nodes.
-    let unresolved = 0;
-    for (const thread of parsedThreads) {
-        if (!thread.isResolved) {
-            unresolved++;
-        }
-    }
+    const unresolved = parsedThreads.filter((thread) => !thread.isResolved).length;
     return {
         unresolvedThreads: unresolved,
         totalComments: comments.totalCount + reviews.totalCount + threads.totalCount,
@@ -640,8 +631,7 @@ function closeUnclosedFences(body) {
             open = openFenceOn(line);
             continue;
         }
-        const current = open;
-        if (closesFence(line, current)) {
+        if (closesFence(line, open)) {
             open = undefined;
         }
     }
@@ -657,15 +647,17 @@ function bodyOrPlaceholder(value, placeholder) {
     }
     return closeUnclosedFences(body);
 }
-function commentMarkdown(comment, index, placeholder) {
+function commentMarkdown(comment, index) {
     const author = clean(comment.author) || "unknown";
-    const label = index === 0 ? `**@${author}**` : `**Reply from @${author}**`;
+    const first = index === 0;
+    const label = first ? `**@${author}**` : `**Reply from @${author}**`;
+    const placeholder = first ? "_No comment body._" : "_No reply body._";
     return `${label} · ${formatPreviewTimestamp(comment.createdAt)}\n\n${bodyOrPlaceholder(comment.body, placeholder)}`;
 }
 function threadMarkdown(thread) {
     const path = inlineCode(clean(thread.path) || "unknown path");
     const state = thread.isResolved ? "resolved" : "unresolved";
-    const entries = thread.comments.map((comment, index) => commentMarkdown(comment, index, index === 0 ? "_No comment body._" : "_No reply body._"));
+    const entries = thread.comments.map((comment, index) => commentMarkdown(comment, index));
     if (entries.length === 0) {
         entries.push("_No comments in this thread._");
     }
