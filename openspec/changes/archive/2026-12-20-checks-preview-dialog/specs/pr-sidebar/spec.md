@@ -45,11 +45,15 @@ The system SHALL open a centered xlarge preview dialog filtered to one status wh
 - **THEN** it appears in the pending group and in a pending-filtered preview showing its raw status and conclusion tokens, and is never presented as passed or failed.
 
 ### Requirement: Open a check run from the preview
-The system SHALL render each check's validated link target as a terminal hyperlink in its preview row, with no separate open button. A check without a valid target SHALL show neither a hyperlink nor its invalid or missing URL.
+The system SHALL render each check's validated link target as a clickable terminal hyperlink in its preview row, with no separate open button, and left-clicking the link SHALL open that check's own target in the browser while leaving the dialog open. A check without a valid target SHALL show neither a hyperlink nor its invalid or missing URL.
 
 #### Scenario: Valid target renders as a clickable link
-- **WHEN** the checks preview shows a check with a valid link target
-- **THEN** the validated URL renders as a terminal hyperlink to that check's own target, distinct from other rows with the same check name.
+- **WHEN** the checks preview shows a check with a valid link target and the user left-clicks the URL link
+- **THEN** the validated URL renders as a terminal hyperlink and the browser opens that check's own target, distinct from other rows with the same check name, while the dialog remains open.
+
+#### Scenario: Fallback when the browser cannot launch
+- **WHEN** the user left-clicks a check link over SSH, on a headless machine, or when the launcher is missing or fails
+- **THEN** the system presents the target URL for manual opening instead of failing silently, and the dialog remains open.
 
 #### Scenario: No valid target, no link
 - **WHEN** a check has no link target or its target is not a valid https URL

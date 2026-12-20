@@ -360,6 +360,13 @@ function CheckRow(props) {
       _$setProp(_el$19, "flexWrap", "wrap");
       _$insertNode(_el$20, _el$21);
       _$setProp(_el$20, "flexShrink", 1);
+      _$setProp(_el$20, "onMouseUp", event => {
+        if (event.button !== 0) {
+          return;
+        }
+        event.stopPropagation();
+        props.onOpenCheck(target);
+      });
       _$insertNode(_el$21, _el$22);
       _$setProp(_el$21, "href", target);
       _$insert(_el$22, target);
@@ -425,6 +432,9 @@ function ChecksPreviewDialog(props) {
             check: check,
             get theme() {
               return theme();
+            },
+            get onOpenCheck() {
+              return props.onOpenCheck;
             }
           })), null);
           return _el$24;
@@ -771,6 +781,12 @@ export default Plugin.define({
         centered: true
       });
     }
+    async function openCheckRun(url) {
+      const message = await openBrowser(url, directory(), lifecycle.signal);
+      if (message && !lifecycle.signal.aborted) {
+        toast(`${message} ${url}`, "warning");
+      }
+    }
     function openChecksPreview(filter) {
       const value = pr();
       if (!value) {
@@ -797,7 +813,8 @@ export default Plugin.define({
         stale: stale,
         sections: sections,
         grouped: filter === "all",
-        theme: theme
+        theme: theme,
+        onOpenCheck: url => void openCheckRun(url)
       }));
       context.ui.dialog.set({
         size: "xlarge",

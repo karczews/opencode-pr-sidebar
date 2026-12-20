@@ -1942,58 +1942,111 @@ test("checks preview renders each run target as a clickable link", async () => {
 			targetUrl: "https://status.example.com/builds/9",
 		},
 	];
-	await runCase({ pr: { statusCheckRollup: dupRollup } }, async (setup) => {
-		await pollFor(setup, (text) => text.includes("Example smoke PR"));
-		const at = findTextExact(setup.captureSpans(), "5 passed");
-		assert.ok(at, "passed count must be visible");
-		await setup.mockMouse.click(at.x, at.y, 0);
-		await setup.flush();
-		const harness = setup.__harness;
-		const dialogSetup = await renderDialog(harness);
+	await runCase({ pr: { statusCheckRollup: dupRollup } }, async (setup, { dir }) => {
+		// Headless Linux makes openBrowser bail before invoking the stub launchers.
+		const previousDisplay = process.env.DISPLAY;
+		process.env.DISPLAY = ":99";
 		try {
-			await pollFor(dialogSetup, (text) => text.includes("Passed checks"));
-			const initialFrame = await capture(dialogSetup);
-			assert.ok(initialFrame.includes("broken"), "invalid-target check row remains visible");
-			assert.ok(
-				!initialFrame.includes("insecure.example"),
-				"invalid target URL text is hidden in the preview",
-			);
-			assert.equal(
-				findAllTextExact(dialogSetup.captureSpans(), "Open").length,
-				0,
-				"no Open button is rendered",
-			);
-			const linkIdsOf = (needle) => {
-				const spans = dialogSetup.captureSpans();
-				const at = findTextExact(spans, needle);
-				assert.ok(at, `missing link text ${JSON.stringify(needle)}`);
-				return [...needle].map((_, i) => dialogSetup.renderer.getLinkIdAt(at.x - 1 + i, at.y));
-			};
-			for (const url of [
-				"https://github.com/owner/repo/actions/runs/111/job/1",
-				"https://github.com/owner/repo/actions/runs/222/job/2",
-				"https://status.example.com/builds/9",
-			]) {
-				assert.ok(initialFrame.includes(url), `valid target text visible: ${url}`);
-				assert.ok(
-					linkIdsOf(url).every((id) => id > 0),
-					`target renders as a terminal hyperlink: ${url}`,
-				);
+			await pollFor(setup, (text) => text.includes("Example smoke PR"));
+			const log = join(dir, "opened.log");
+			const stub = (body) => `#!/bin/sh\necho "$@" >> ${log}\n${body}\n`;
+			for (const launcher of ["open", "xdg-open"]) {
+				writeFileSync(join(dir, "bin", launcher), stub("exit 0"), { mode: 0o775 });
 			}
-			const linkAt = findTextExact(dialogSetup.captureSpans(), "runs/111/job/1");
-			assert.ok(linkAt, "first run link must be visible");
-			await dialogSetup.mockMouse.click(linkAt.x, linkAt.y, 0);
-			await dialogSetup.flush();
-			assert.equal(
-				harness.dialog.clears,
-				0,
-				"following the link is the terminal's job, not the dialog's",
-			);
-			assert.equal(harness.toasts.length, 0, "link click shows no toast");
-			const frame = await capture(dialogSetup);
-			assert.ok(frame.includes("Passed checks"), "dialog stays open after following a link");
+			const readLog = () => {
+				try {
+					return readFileSync(log, "utf8");
+				} catch {
+					return "";
+				}
+			};
+			const waitForLog = async (needle) => {
+				const deadline = Date.now() + 15_000;
+				while (!readLog().includes(needle) && Date.now() < deadline) {
+					await dialogSetup.flush();
+					await sleep(100);
+				}
+				return readLog();
+			};
+			const at = findTextExact(setup.captureSpans(), "5 passed");
+			assert.ok(at, "passed count must be visible");
+			await setup.mockMouse.click(at.x, at.y, 0);
+			await setup.flush();
+			const harness = setup.__harness;
+			const dialogSetup = await renderDialog(harness);
+			try {
+				await pollFor(dialogSetup, (text) => text.includes("Passed checks"));
+				const initialFrame = await capture(dialogSetup);
+				assert.ok(initialFrame.includes("broken"), "invalid-target check row remains visible");
+				assert.ok(
+					!initialFrame.includes("insecure.example"),
+					"invalid target URL text is hidden in the preview",
+				);
+				assert.equal(
+					findAllTextExact(dialogSetup.captureSpans(), "Open").length,
+					0,
+					"no Open button is rendered",
+				);
+				const linkIdsOf = (needle) => {
+					const spans = dialogSetup.captureSpans();
+					const at = findTextExact(spans, needle);
+					assert.ok(at, `missing link text ${JSON.stringify(needle)}`);
+					return [...needle].map((_, i) => dialogSetup.renderer.getLinkIdAt(at.x - 1 + i, at.y));
+				};
+				for (const url of [
+					"https://github.com/owner/repo/actions/runs/111/job/1",
+					"https://github.com/owner/repo/actions/runs/222/job/2",
+					"https://status.example.com/builds/9",
+				]) {
+					assert.ok(initialFrame.includes(url), `valid target text visible: ${url}`);
+					assert.ok(
+						linkIdsOf(url).every((id) => id > 0),
+						`target renders as a terminal hyperlink: ${url}`,
+					);
+				}
+				const clickLink = async (needle, button = 0) => {
+					const linkAt = findTextExact(dialogSetup.captureSpans(), needle);
+					assert.ok(linkAt, `link must be visible: ${needle}`);
+					await dialogSetup.mockMouse.click(linkAt.x, linkAt.y, button);
+					await dialogSetup.flush();
+				};
+				await clickLink("runs/111/job/1", 2);
+				await sleep(300);
+				assert.equal(readLog(), "", "right click must not open the browser");
+				await clickLink("runs/111/job/1");
+				assert.ok(
+					(await waitForLog("runs/111/job/1")).includes("runs/111/job/1"),
+					"left-click launches the first run target",
+				);
+				assert.equal(harness.dialog.clears, 0, "opening a run must not dismiss the dialog");
+				await clickLink("status.example.com/builds/9");
+				assert.ok(
+					(await waitForLog("status.example.com/builds/9")).includes("status.example.com/builds/9"),
+					"left-click launches the StatusContext targetUrl",
+				);
+				for (const launcher of ["open", "xdg-open"]) {
+					writeFileSync(join(dir, "bin", launcher), stub("exit 1"), { mode: 0o775 });
+				}
+				await clickLink("runs/222/job/2");
+				const toastDeadline = Date.now() + 15_000;
+				while (harness.toasts.length === 0 && Date.now() < toastDeadline) {
+					await dialogSetup.flush();
+					await sleep(100);
+				}
+				assert.equal(harness.toasts.length, 1, "failed launch must report the fallback");
+				assert.match(harness.toasts[0].message, /Could not launch a browser.*runs\/222\/job\/2/);
+				const frame = await capture(dialogSetup);
+				assert.ok(frame.includes("Passed checks"), "dialog stays open after a failed launch");
+				assert.ok(frame.includes("runs/222/job/2"), "target URL stays visible for manual opening");
+			} finally {
+				await dialogSetup.dispose();
+			}
 		} finally {
-			await dialogSetup.dispose();
+			if (previousDisplay === undefined) {
+				delete process.env.DISPLAY;
+			} else {
+				process.env.DISPLAY = previousDisplay;
+			}
 		}
 	});
 });

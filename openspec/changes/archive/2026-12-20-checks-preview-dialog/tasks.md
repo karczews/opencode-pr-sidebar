@@ -14,7 +14,7 @@
 
 ## 3. Clickable check links
 
-- [x] 3.1 Render each check's validated link target as a terminal hyperlink in its row (no separate open button); rows without a valid target render no hyperlink and no URL text. Verify in render tests: two same-name rows link to their distinct URLs (terminal link ids present on the URL cells), a StatusContext targetUrl links likewise, clicking a link triggers no plugin action (no dialog clear, no toast), and target-less or invalid-target rows render no link and no URL text (`npm run test:render`).
+- [x] 3.1 Render each check's validated link target as a clickable terminal hyperlink in its row (no separate open button); left-clicking the link opens that run via `openBrowser` with the fallback toast, leaving the dialog open; rows without a valid target render no hyperlink and no URL text. Verify in render tests with stubbed launchers: two same-name rows link to their distinct URLs (terminal link ids present) and each launches its own target, a StatusContext targetUrl likewise, a failed launch surfaces the fallback toast with the URL, and target-less or invalid-target rows render no link and no URL text (`npm run test:render`).
 
 ## 4. Integration verification
 

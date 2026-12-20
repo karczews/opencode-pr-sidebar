@@ -58,9 +58,9 @@ Alternatives considered:
 
 ### Validated target renders as a terminal hyperlink
 
-The URL text itself is the link: it renders underlined in the link color as an `<a href>` terminal hyperlink (the same mechanism as the PR number), with no separate button and no plugin-side browser launch inside the modal. The terminal follows the link; the plugin does nothing on click, so no toast-under-modal or backdrop-dismiss edge cases arise. Rows without a valid target render no URL text at all.
+The URL text itself is the link: it renders underlined in the link color as an `<a href>` terminal hyperlink, with no separate button. Because terminal OSC-8 following varies, the text also carries the PR-number pattern's left-click handler: left-clicking opens the validated target via `openBrowser` with the usual fallback toast (URL appended), stops propagation, and never clears the dialog. Rows without a valid target render no URL text at all.
 
-Alternative considered: a per-row `Open` button invoking `openBrowser` with the PR-number toast fallback. Rejected in favor of the simpler hyperlink: the explicit button duplicated launcher plumbing inside a modal for no added capability in terminals with hyperlink support, which is the same surface the PR-number link already relies on.
+Alternative considered: a per-row `Open` button invoking `openBrowser`. Rejected in favor of making the URL itself the single click target: one affordance per row instead of a button plus text, using the same launcher fallback the PR number already uses.
 
 ## Risks / Trade-offs
 

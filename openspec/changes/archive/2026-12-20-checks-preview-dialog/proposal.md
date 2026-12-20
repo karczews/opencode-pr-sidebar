@@ -8,7 +8,7 @@ The sidebar card shows only aggregate check counts (`Checks: N passed / M failed
 
 - Make each check count (`passed`, `failed`, `pending`, and `skipped` when present) a distinct left-clickable target with a hover affordance; clicking a count opens a preview dialog filtered to that status. Clicking the `Checks` label opens all checks grouped by status. `No checks reported` remains plain, non-clickable text.
 - Add a checks preview dialog (centered xlarge, own escape layer, scrollable plain rows) showing each check's name/context, its raw status/conclusion/state, and — when available and valid — its link target as visible text.
-- Render each check's validated link target as a clickable terminal hyperlink in its row (no separate open button). Rows without a valid target show no link and no URL text.
+- Render each check's validated link target as a clickable terminal hyperlink in its row (no separate open button); left-clicking the link opens that run in the browser with the existing fallback behavior. Rows without a valid target show no link and no URL text.
 - Retain `detailsUrl`/`targetUrl` from the already-fetched `statusCheckRollup` payload (currently stripped during parsing); no additional GitHub fetch.
 - The dialog identifies the pull request, shows the snapshot's checked freshness, and marks retained stale data as stale — freezing the snapshot at open time, consistent with the comment previews.
 - Modify `Display checks aggregate counts` to drop its "no per-check names in this change" limitation.
