@@ -221,6 +221,7 @@ export async function fetchActivePR(directory, branch, signal, execute = run) {
 export const DETAIL_CONTEXT_LIMIT = 100;
 export const DETAIL_ANNOTATION_LIMIT = 3;
 export const DETAIL_STEP_LIMIT = 20;
+export const DETAIL_PAGE_LIMIT = 3;
 const DETAIL_MESSAGE_LIMIT = 300;
 export const COMMENT_PAGE_SIZE = 100;
 export const REVIEW_PAGE_SIZE = 100;
@@ -298,10 +299,11 @@ export async function fetchCounts(ref, directory, signal, execute = run) {
         return executeCountsQuery(countsQueryWithPages(ref, FALLBACK_COUNT_PAGES), directory, signal, execute);
     }
 }
-export function checkDetailsQuery(ref) {
+export function checkDetailsQuery(ref, after) {
     if (!Number.isInteger(ref.number) || ref.number < 1) {
         throw new Error("Invalid PR number");
     }
+    const cursor = after ? `, after: ${JSON.stringify(after)}` : "";
     return `query {
 		repository(owner: ${JSON.stringify(ref.owner)}, name: ${JSON.stringify(ref.repo)}) {
 			pullRequest(number: ${ref.number}) {
@@ -309,7 +311,8 @@ export function checkDetailsQuery(ref) {
 					nodes {
 						commit {
 							statusCheckRollup {
-								contexts(first: ${DETAIL_CONTEXT_LIMIT}) {
+								contexts(first: ${DETAIL_CONTEXT_LIMIT}${cursor}) {
+									pageInfo { hasNextPage endCursor }
 									nodes {
 										__typename
 										... on CheckRun {
@@ -349,7 +352,7 @@ function parseCheckAnnotation(entry) {
         ? entry.annotationLevel
         : "FAILURE";
     const annotation = { level, message };
-    const title = cleanDetailText(entry.title);
+    const title = cleanDetailText(entry.title).slice(0, DETAIL_MESSAGE_LIMIT);
     if (title) {
         annotation.title = title;
     }
@@ -414,6 +417,9 @@ function parseDetailDatabaseId(value) {
     return undefined;
 }
 export function parseCheckDetails(text) {
+    return parseCheckDetailsPage(text).details;
+}
+function parseCheckDetailsPage(text) {
     let data;
     try {
         data = JSON.parse(text);
@@ -430,7 +436,7 @@ export function parseCheckDetails(text) {
         throw new Error("Invalid check details response: commits nodes");
     }
     if (commits.nodes.length === 0) {
-        return [];
+        return { details: [], hasNextPage: false };
     }
     const firstCommit = asRecord(commits.nodes[0], "Invalid check details response: commit");
     const commit = asRecord(firstCommit.commit, "Invalid check details response: commit");
@@ -439,9 +445,15 @@ export function parseCheckDetails(text) {
     if (!Array.isArray(contexts.nodes)) {
         throw new Error("Invalid check details response: contexts nodes");
     }
-    return contexts.nodes
-        .map((entry) => parseDetailNode(entry))
-        .filter((entry) => entry !== undefined);
+    const pageInfo = isRecord(contexts.pageInfo) ? contexts.pageInfo : {};
+    const endCursor = typeof pageInfo.endCursor === "string" && pageInfo.endCursor ? pageInfo.endCursor : undefined;
+    return {
+        details: contexts.nodes
+            .map((entry) => parseDetailNode(entry))
+            .filter((entry) => entry !== undefined),
+        hasNextPage: pageInfo.hasNextPage === true,
+        endCursor,
+    };
 }
 function parseDetailNode(entry) {
     if (!isRecord(entry) || entry.__typename !== "CheckRun") {
@@ -467,17 +479,28 @@ function parseDetailNode(entry) {
     return detail;
 }
 export async function fetchCheckDetails(ref, directory, signal, execute = run) {
-    try {
-        const text = await execute("gh", ["api", "graphql", "-f", `query=${checkDetailsQuery(ref)}`], {
-            cwd: directory,
-            signal,
-            maxBuffer: COMMENT_DATA_MAX_BUFFER_BYTES,
-        });
-        return parseCheckDetails(text);
+    const details = [];
+    let after;
+    for (let page = 0; page < DETAIL_PAGE_LIMIT; page++) {
+        let parsedPage;
+        try {
+            const text = await execute("gh", ["api", "graphql", "-f", `query=${checkDetailsQuery(ref, after)}`], {
+                cwd: directory,
+                signal,
+                maxBuffer: COMMENT_DATA_MAX_BUFFER_BYTES,
+            });
+            parsedPage = parseCheckDetailsPage(text);
+        }
+        catch {
+            break;
+        }
+        details.push(...parsedPage.details);
+        if (!parsedPage.hasNextPage || !parsedPage.endCursor) {
+            break;
+        }
+        after = parsedPage.endCursor;
     }
-    catch {
-        return [];
-    }
+    return details;
 }
 function isRecord(value) {
     return typeof value === "object" && value !== null;

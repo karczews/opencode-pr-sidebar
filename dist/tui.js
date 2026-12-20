@@ -375,10 +375,11 @@ function CheckRow(props) {
     _$insert(_el$15, moreAnnotations > 0 ? (() => {
       var _el$21 = _$createElement("text"),
         _el$22 = _$createTextNode(`+`),
-        _el$23 = _$createTextNode(` more annotations`);
+        _el$23 = _$createTextNode(` more `);
       _$insertNode(_el$21, _el$22);
       _$insertNode(_el$21, _el$23);
       _$insert(_el$21, moreAnnotations, _el$23);
+      _$insert(_el$21, moreAnnotations === 1 ? "annotation" : "annotations", null);
       _$effect(_$p => _$setProp(_el$21, "fg", props.theme.text.muted, _$p));
       return _el$21;
     })() : null, null);

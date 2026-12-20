@@ -2159,11 +2159,24 @@ test("checks preview renders each run target as a clickable link", async () => {
 });
 
 test("checks preview shows failure gloss, annotations, and failed step for failed rows", async () => {
+	const rollupWithTimeout = [
+		...FAILURE_DETAIL_ROLLUP,
+		{
+			__typename: "CheckRun",
+			name: "nightly",
+			workflowName: "CI",
+			status: "COMPLETED",
+			conclusion: "TIMED_OUT",
+			startedAt: "2026-12-19T10:00:00Z",
+			completedAt: "2026-12-19T11:02:00Z",
+			detailsUrl: "https://github.com/owner/repo/actions/runs/444/job/4",
+		},
+	];
 	await runCase(
-		{ pr: { statusCheckRollup: FAILURE_DETAIL_ROLLUP }, details: FAILURE_DETAILS },
+		{ pr: { statusCheckRollup: rollupWithTimeout }, details: FAILURE_DETAILS },
 		async (setup) => {
 			await pollFor(setup, (text) => text.includes("Example smoke PR"));
-			const at = findTextExact(setup.captureSpans(), "2 failed");
+			const at = findTextExact(setup.captureSpans(), "3 failed");
 			assert.ok(at, "failed count must be visible");
 			await setup.mockMouse.click(at.x, at.y, 0);
 			await setup.flush();
@@ -2175,6 +2188,7 @@ test("checks preview shows failure gloss, annotations, and failed step for faile
 					"lint",
 					"FAILURE",
 					"CI · failed · 12m",
+					"CI · timed out after 1h 2m",
 					"FAILURE · .github/workflows/ci.yml — Process completed with exit code 1.",
 					"WARNING · src/app.ts — Slow — Second line warning",
 					"+3 more annotations",
@@ -2201,9 +2215,10 @@ test("checks preview shows failure gloss, annotations, and failed step for faile
 				for (const expected of [
 					"All checks",
 					"Passed (1)",
-					"Failed (2)",
+					"Failed (3)",
 					"build",
 					"CI · failed · 12m",
+					"CI · timed out after 1h 2m",
 					"Step failed: Run checks",
 					"+3 more annotations",
 				]) {
@@ -2212,10 +2227,6 @@ test("checks preview shows failure gloss, annotations, and failed step for faile
 				assert.ok(
 					!frame.includes("passed warning must not show"),
 					"passed rows show no annotation detail in grouped view",
-				);
-				assert.ok(
-					!frame.includes("timed out"),
-					"pending rows show no failure gloss in grouped view",
 				);
 			} finally {
 				await groupedSetup.dispose();
@@ -2255,7 +2266,7 @@ test("checks preview degrades to gloss-only rows without detail and renders host
 		{
 			...LINT_DETAIL_NODE,
 			annotations: {
-				totalCount: 1,
+				totalCount: 2,
 				nodes: [
 					{
 						annotationLevel: "FAILURE",
@@ -2286,6 +2297,8 @@ test("checks preview degrades to gloss-only rows without detail and renders host
 				assert.ok(!frame.includes(bell), "no bell control reaches the frame");
 				assert.ok(!frame.includes(bidi), "no bidi control reaches the frame");
 				assert.ok(frame.includes("Run checks"), "hostile step name is cleaned");
+				assert.ok(!frame.includes("+1 more annotations"), "singular overflow is not pluralized");
+				assert.ok(frame.includes("+1 more annotation"), "singular overflow note renders");
 			} finally {
 				await dialogSetup.dispose();
 			}
@@ -2362,6 +2375,9 @@ test("checks preview keeps failure detail frozen behind a refresh and wraps long
 					"open dialog keeps its snapshot step",
 				);
 				assert.ok(!frozen.includes("Changed step"), "refresh must not rewrite open detail");
+				// The gh call starting is not the snapshot publishing; let the refresh settle
+				// so the reopened preview captures the refreshed snapshot, not the old one.
+				await settle(setup, 1500);
 				const againAt = findTextExact(setup.captureSpans(), "2 failed");
 				assert.ok(againAt, "failed count must be visible after refresh");
 				await setup.mockMouse.click(againAt.x, againAt.y, 0);

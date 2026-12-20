@@ -55,7 +55,7 @@ Detail records join rollup entries by exact trimmed `detailsUrl` (both sources a
 
 - Annotations: fetch and show at most 3 per check (`DETAIL_ANNOTATION_LIMIT`); `annotationTotal` (GraphQL `totalCount`) minus shown count renders as `+N more annotations` when positive.
 - Steps: fetch `steps(first: 20)`; the failed step is the `conclusion === "FAILURE"` step with the smallest `number` (falling back to connection order when numbers are absent/invalid). A failure beyond the first 20 steps yields no step line — accepted degradation, noted as a risk.
-- Contexts page is a single `first: 100` page (the counts-query precedent of fixed pages); failed runs past the page get gloss-only rows.
+- Contexts are paginated `first: 100` pages up to 3 pages total (300 contexts); failed runs past that bound get gloss-only rows. A failed later page keeps detail already fetched from earlier pages.
 - Sanitization at parse time: annotation `message`/`title` and step names pass `cleanBody` then single-line collapse (`clean`), messages truncated to 300 characters; `path` passes `clean`; level is taken only from the known `CheckAnnotationLevel` values (`FAILURE`, `WARNING`, `NOTICE`, `NEUTRAL`), defaulting otherwise. Stored detail is therefore safe to render as plain text, and render tests assert the inert output.
 
 ### `tui.tsx`: detail lines under failed rows only
@@ -67,7 +67,7 @@ Detail records join rollup entries by exact trimmed `detailsUrl` (both sources a
 - **`commits(last: 1)` may not be the head commit in some PR shapes** → the `detailsUrl` join refuses foreign details, degrading to gloss-only rows; verified equal to `headRefOid` for PR #69. If cross-shape evidence appears, switch the query to resolve `headRefOid` first at the cost of one more call.
 - **Poll cost while a PR is failing** → one extra GraphQL call per refresh cycle, only during failures, with the existing 32MB buffer as backstop (overflow degrades to gloss-only rather than retrying reduced, unlike counts). Green PRs pay nothing.
 - **Payload includes steps/annotations for passed runs too** (the contexts connection cannot filter by conclusion) → bounded by the 100-context page and per-run caps; passed-run detail is parsed then discarded at attach time.
-- **Jobs with more than 20 steps, or rollups over 100 contexts, lose step/annotation detail** → accepted: gloss + link remain, caps keep the poll payload predictable; raising caps is a constant change later.
+- **Jobs with more than 20 steps, or rollups over 300 contexts, lose step/annotation detail** → accepted: gloss + link remain, caps keep the poll payload predictable; raising caps is a constant change later.
 - **Generic annotations** (`Process completed with exit code 1.`) → the step line covers Actions; non-Actions failures with only generic annotations still show gloss + raw tokens + link, no worse than today.
 - **Hostile annotation/step/workflow text** → sanitized and length-capped in `model.ts` parse/helpers before storage; plain rows have no markup surface; render tests cover controls/bidi.
 

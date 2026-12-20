@@ -49,7 +49,7 @@ The system SHALL fetch check-run annotations for failed-bucket `CheckRun` entrie
 - **THEN** the card still refreshes successfully with the failure gloss and raw tokens, no annotation lines are invented, and the detail failure by itself does not mark the snapshot stale or failed.
 
 ### Requirement: Show failed step for failed Actions checks
-The system SHALL show the name of the first failed step under a failed GitHub Actions check row when that job's step data is available. It SHALL NOT invent a step for non-Actions checks or when step data is unavailable.
+The system SHALL show the name of the first failed step, among the first 20 job steps, under a failed GitHub Actions check row when that job's step data is available. It SHALL NOT invent a step for non-Actions checks or when step data is unavailable.
 
 #### Scenario: First failed step is named
 - **WHEN** a failed Actions check's job steps contain a step whose conclusion is failure

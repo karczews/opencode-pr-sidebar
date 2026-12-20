@@ -1085,6 +1085,11 @@ test("checkDetailsQuery validates the PR number and fetches capped annotations a
 	assert.match(query, /pullRequest\(number: 42\)/);
 	assert.match(query, /commits\(last: 1\)/);
 	assert.match(query, /contexts\(first: 100\)/);
+	assert.match(query, /pageInfo \{ hasNextPage endCursor \}/);
+	assert.match(
+		checkDetailsQuery({ owner: "o", repo: "r", number: 42 }, "cursor-1"),
+		/after: "cursor-1"/,
+	);
 	assert.match(query, /annotations\(first: 3\)/);
 	assert.match(query, /steps\(first: 20\)/);
 	assert.match(query, /totalCount/);
@@ -1093,7 +1098,10 @@ test("checkDetailsQuery validates the PR number and fetches capped annotations a
 	assert.match(query, /detailsUrl/);
 });
 
-function detailPayload(nodes: unknown[]): string {
+function detailPayload(
+	nodes: unknown[],
+	pageInfo?: { hasNextPage: boolean; endCursor: string },
+): string {
 	return JSON.stringify({
 		data: {
 			repository: {
@@ -1103,7 +1111,7 @@ function detailPayload(nodes: unknown[]): string {
 							{
 								commit: {
 									statusCheckRollup: {
-										contexts: { nodes },
+										contexts: { nodes, ...(pageInfo ? { pageInfo } : {}) },
 									},
 								},
 							},
@@ -1155,7 +1163,7 @@ test("parseCheckDetails parses annotations and steps with totals and sanitizatio
 					nodes: [
 						{
 							annotationLevel: "WEIRD_LEVEL",
-							title: " T ",
+							title: `Title${"y".repeat(400)}`,
 							message: hostile,
 							path: " .github/workflows/ci.yml ",
 						},
@@ -1184,7 +1192,8 @@ test("parseCheckDetails parses annotations and steps with totals and sanitizatio
 	const [annotation] = detail.annotations;
 	assert.ok(annotation);
 	assert.equal(annotation.level, "FAILURE");
-	assert.equal(annotation.title, "T");
+	assert.equal(annotation.title?.length, 300);
+	assert.ok(annotation.title?.startsWith("Title"));
 	assert.equal(annotation.path, ".github/workflows/ci.yml");
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: assert sanitized output carries no terminal controls.
 	assert.ok(!/[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(annotation.message));
@@ -1330,6 +1339,52 @@ test("fetchCheckDetails returns parsed detail and degrades to none on any failur
 		await fetchCheckDetails({ owner: "o", repo: "r", number: 7 }, "/repo", signal, malformed),
 		[],
 	);
+});
+
+test("fetchCheckDetails paginates contexts within the page limit and keeps partial detail", async () => {
+	const signal = new AbortController().signal;
+	const ref = { owner: "o", repo: "r", number: 7 };
+	const queries: string[] = [];
+	const paged: Execute = async (_file, args) => {
+		const query = args.join(" ");
+		queries.push(query);
+		if (query.includes('after: "cursor-1"')) {
+			return detailPayload(
+				[
+					{
+						...detailNode,
+						databaseId: 333,
+						detailsUrl: "https://github.com/o/r/actions/runs/1/job/333",
+					},
+				],
+				{ hasNextPage: false, endCursor: "cursor-2" },
+			);
+		}
+		return detailPayload([detailNode], { hasNextPage: true, endCursor: "cursor-1" });
+	};
+	const details = await fetchCheckDetails(ref, "/repo", signal, paged);
+	assert.equal(details.length, 2);
+	assert.equal(details[1]?.databaseId, 333);
+	assert.equal(queries.length, 2);
+	assert.match(queries[1] ?? "", /after: "cursor-1"/);
+	let cappedCalls = 0;
+	const alwaysNext: Execute = async () => {
+		cappedCalls++;
+		return detailPayload([detailNode], { hasNextPage: true, endCursor: "cursor-x" });
+	};
+	const capped = await fetchCheckDetails(ref, "/repo", signal, alwaysNext);
+	assert.equal(cappedCalls, 3);
+	assert.equal(capped.length, 3);
+	let attempts = 0;
+	const failSecondPage: Execute = async () => {
+		attempts++;
+		if (attempts === 1) {
+			return detailPayload([detailNode], { hasNextPage: true, endCursor: "cursor-1" });
+		}
+		throw new Error("second page down");
+	};
+	const partial = await fetchCheckDetails(ref, "/repo", signal, failSecondPage);
+	assert.equal(partial.length, 1, "earlier pages survive a later page failure");
 });
 
 test("detectRepo resolves this repository and rejects non-repositories", async () => {

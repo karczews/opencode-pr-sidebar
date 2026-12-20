@@ -326,7 +326,9 @@ function CheckRow(props: {
 				<text fg={props.theme.text.muted}>{annotationLine(annotation)}</text>
 			))}
 			{moreAnnotations > 0 ? (
-				<text fg={props.theme.text.muted}>+{moreAnnotations} more annotations</text>
+				<text fg={props.theme.text.muted}>
+					+{moreAnnotations} more {moreAnnotations === 1 ? "annotation" : "annotations"}
+				</text>
 			) : null}
 			{failedStep ? <text fg={props.theme.text.muted}>Step failed: {failedStep}</text> : null}
 			{target ? (
