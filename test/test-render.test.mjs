@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -181,6 +181,7 @@ function setupWorktree({
 	details = null,
 	trackedRepo = null,
 	trackedRemoteUrl = null,
+	gitLog = false,
 } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pr-sidebar-"));
 	const bin = join(dir, "bin");
@@ -246,17 +247,46 @@ function setupWorktree({
 		writeFileSync(join(dir, "counts.json"), JSON.stringify(counts));
 		writeFileSync(join(dir, "detail.json"), JSON.stringify(details ?? {}));
 	}
+	assert.ok(
+		!(gitLog && gh === "missing"),
+		"gitLog cannot combine with gh=missing (bin/git is a symlink to real git there)",
+	);
+	if (gitLog) {
+		const realGit =
+			spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout?.trim() ?? "";
+		assert.ok(
+			realGit.startsWith("/") && existsSync(realGit) && !/["$`\n]/.test(realGit),
+			`gitLog: command -v git must resolve to an existing absolute path, got ${JSON.stringify(realGit)}`,
+		);
+		assert.notEqual(realGit, join(bin, "git"), "gitLog: shim must not exec itself");
+		// Log after git completes (exit preserved): the milestone is "the monitor's
+		// detect call finished", not merely that it started.
+		const logArg = `'${join(dir, "git-calls.log").replaceAll("'", `'\\''`)}'`;
+		writeFileSync(
+			join(bin, "git"),
+			`#!/bin/sh\n"${realGit}" "$@"\ns=$?\necho "git-called $* exit=$s" >> ${logArg}\nexit $s\n`,
+			{ mode: 0o775 },
+		);
+	}
 	return { dir, repoDir, bin };
 }
 
-function ghCalls(dir) {
+function readLogLines(path) {
 	try {
-		return readFileSync(join(dir, "calls.log"), "utf8")
+		return readFileSync(path, "utf8")
 			.split("\n")
 			.filter((line) => line.length > 0);
 	} catch {
 		return [];
 	}
+}
+
+function ghCalls(dir) {
+	return readLogLines(join(dir, "calls.log"));
+}
+
+function gitCalls(dir) {
+	return readLogLines(join(dir, "git-calls.log"));
 }
 
 async function compilePlugin(outDir) {
@@ -489,12 +519,17 @@ async function capture(setup) {
 	}
 }
 
-async function pollFor(setup, predicate, { timeoutMs = 15_000, intervalMs = 250 } = {}) {
+// Waits are event-anchored, never duration-anchored: pollFor watches the frame,
+// waitForLog watches a call log, awaitStableFrame confirms quiescence after a
+// milestone. A fixed sleep proves only that time passed (the old settle()).
+async function pollFor(setup, predicate, { timeoutMs = 15_000, intervalMs = 50, label } = {}) {
 	const start = Date.now();
 	let frame = await capture(setup);
 	while (!predicate(frame)) {
 		if (Date.now() - start > timeoutMs) {
-			return frame;
+			throw new Error(
+				`pollFor timeout (${timeoutMs}ms): ${label ?? predicate}\n--- last frame ---\n${frame}`,
+			);
 		}
 		await setup.flush();
 		await sleep(intervalMs);
@@ -503,13 +538,43 @@ async function pollFor(setup, predicate, { timeoutMs = 15_000, intervalMs = 250 
 	return frame;
 }
 
-async function settle(setup, ms = 5000) {
+async function waitForLog(logPath, predicate, label, { timeoutMs = 15_000, intervalMs = 50 } = {}) {
 	const start = Date.now();
-	while (Date.now() - start < ms) {
-		await setup.flush();
-		await sleep(250);
+	let lines = readLogLines(logPath);
+	while (!predicate(lines)) {
+		if (Date.now() - start > timeoutMs) {
+			throw new Error(
+				`waitForLog timeout (${timeoutMs}ms): ${label}\n--- ${logPath} ---\n${lines.join("\n")}`,
+			);
+		}
+		await sleep(intervalMs);
+		lines = readLogLines(logPath);
 	}
-	return capture(setup);
+	return lines;
+}
+
+async function awaitStableFrame(
+	setup,
+	{ minWindowMs = 0, intervalMs = 50, timeoutMs = 15_000 } = {},
+) {
+	assert.ok(minWindowMs <= timeoutMs, "awaitStableFrame: minWindowMs must not exceed timeoutMs");
+	const start = Date.now();
+	let frame = await capture(setup);
+	let stableSince = Date.now();
+	for (;;) {
+		await setup.flush();
+		await sleep(intervalMs);
+		const next = await capture(setup);
+		if (next !== frame) {
+			frame = next;
+			stableSince = Date.now();
+		} else if (Date.now() - stableSince >= minWindowMs) {
+			return frame;
+		}
+		if (Date.now() - start > timeoutMs) {
+			throw new Error(`awaitStableFrame timeout (${timeoutMs}ms)\n--- last frame ---\n${frame}`);
+		}
+	}
 }
 
 function findText(spans, needle) {
@@ -691,18 +756,42 @@ test("sidebar card shows the explicit empty state when the branch has no open PR
 });
 
 test("sidebar card hides in non-git directories without querying GitHub", async () => {
-	await runCase({ repo: "plain" }, async (setup, { dir }) => {
-		const frame = await settle(setup);
+	await runCase({ repo: "plain", gitLog: true }, async (setup, { dir }) => {
+		await waitForLog(
+			join(dir, "git-calls.log"),
+			(lines) =>
+				lines.some((line) => line.includes("rev-parse --show-toplevel") && line.includes("exit=")),
+			"monitor detectRepo git call finished",
+		);
+		const frame = await awaitStableFrame(setup);
 		assert.ok(!frame.includes("Pull Request"), "card must stay hidden");
 		assert.deepEqual(ghCalls(dir), [], "must not query GitHub outside repositories");
+		assert.ok(
+			gitCalls(dir).some(
+				(line) => line.includes("rev-parse --show-toplevel") && line.includes("exit=128"),
+			),
+			"detection must have run and failed outside a repository",
+		);
 	});
 });
 
 test("sidebar card hides on detached HEAD without querying GitHub", async () => {
-	await runCase({ branch: "detached" }, async (setup, { dir }) => {
-		const frame = await settle(setup);
+	await runCase({ branch: "detached", gitLog: true }, async (setup, { dir }) => {
+		await waitForLog(
+			join(dir, "git-calls.log"),
+			(lines) =>
+				lines.some((line) => line.includes("rev-parse --show-toplevel") && line.includes("exit=")),
+			"monitor detectRepo git call finished",
+		);
+		const frame = await awaitStableFrame(setup);
 		assert.ok(!frame.includes("Pull Request"), "card must stay hidden");
 		assert.deepEqual(ghCalls(dir), [], "must not query GitHub on detached HEAD");
+		assert.ok(
+			gitCalls(dir).some(
+				(line) => line.includes("rev-parse --show-toplevel") && line.includes("exit=0"),
+			),
+			"detection must have run and resolved HEAD",
+		);
 	});
 });
 
@@ -1313,7 +1402,9 @@ for (const { name, pr, tones } of TONE_CASES) {
 	test(`sidebar card colors a ${name} PR's status lines by tone`, async () => {
 		await runCase({ pr }, async (setup) => {
 			const lines = Object.keys(tones);
-			await pollFor(setup, (text) => lines.every((line) => text.includes(line)));
+			await pollFor(setup, (text) => lines.every((line) => text.includes(line)), {
+				label: `tone lines ${JSON.stringify(lines)}`,
+			});
 			const body = cardBodySpans(setup.captureSpans());
 			for (const [line, tone] of Object.entries(tones)) {
 				const colors = colorsOf(body, line);
@@ -2367,11 +2458,22 @@ test("checks preview keeps failure detail frozen behind a refresh and wraps long
 				assert.ok(refresh, "Refresh button must be visible");
 				const before = ghCalls(dir).filter((line) => line.includes("commits(last: 1)")).length;
 				await setup.mockMouse.click(refresh.x, refresh.y, 0);
-				await pollFor(
-					setup,
-					() => ghCalls(dir).filter((line) => line.includes("commits(last: 1)")).length > before,
+				await waitForLog(
+					join(dir, "calls.log"),
+					(lines) => lines.filter((line) => line.includes("commits(last: 1)")).length > before,
+					"check detail refetch started",
 				);
 				await pollFor(setup, (text) => text.includes("Example smoke PR"));
+				// loading:true is emitted before any gh call of this cycle and
+				// loading:false only in the finally after the pr publish, so once the
+				// detail call has started, "Refreshing" disappearing proves the
+				// refresh published. Flush first so the loading:true frame is rendered
+				// (the predicate is also true on the stale pre-refresh frame).
+				// Frozen asserts below run after this point.
+				await setup.flush();
+				await pollFor(setup, (text) => !text.includes("Refreshing"), {
+					label: "refresh finished publishing (loading cleared)",
+				});
 				await dialogSetup.flush();
 				const frozen = await capture(dialogSetup);
 				assert.ok(
@@ -2379,13 +2481,8 @@ test("checks preview keeps failure detail frozen behind a refresh and wraps long
 					"open dialog keeps its snapshot step",
 				);
 				assert.ok(!frozen.includes("Changed step"), "refresh must not rewrite open detail");
-				// The gh call starting is not the snapshot publishing; let the refresh settle
-				// so the reopened preview captures the refreshed snapshot, not the old one.
-				await settle(setup, 1500);
-				assert.ok(
-					ghCalls(dir).filter((line) => line.includes("commits(last: 1)")).length > before,
-					"refresh must have fetched check detail again before reopening",
-				);
+				// Publish is proven above (loading cleared), so reopening now captures
+				// the refreshed snapshot, not the old one.
 				const againAt = findTextExact(setup.captureSpans(), "2 failed");
 				assert.ok(againAt, "failed count must be visible after refresh");
 				await setup.mockMouse.click(againAt.x, againAt.y, 0);
