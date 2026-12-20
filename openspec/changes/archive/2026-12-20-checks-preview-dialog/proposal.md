@@ -8,7 +8,7 @@ The sidebar card shows only aggregate check counts (`Checks: N passed / M failed
 
 - Make each check count (`passed`, `failed`, `pending`, and `skipped` when present) a distinct left-clickable target with a hover affordance; clicking a count opens a preview dialog filtered to that status. Clicking the `Checks` label opens all checks grouped by status. `No checks reported` remains plain, non-clickable text.
 - Add a checks preview dialog (centered xlarge, own escape layer, scrollable plain rows) showing each check's name/context, its raw status/conclusion/state, and — when available and valid — its link target as visible text.
-- Add a per-row `Open` affordance next to each check that has a valid link target, opening that specific run in the browser (reusing the existing browser-launch fallback behavior); the dialog stays open afterwards. Rows without a valid target show no affordance.
+- Render each check's validated link target as a clickable terminal hyperlink in its row (no separate open button). Rows without a valid target show no link and no URL text.
 - Retain `detailsUrl`/`targetUrl` from the already-fetched `statusCheckRollup` payload (currently stripped during parsing); no additional GitHub fetch.
 - The dialog identifies the pull request, shows the snapshot's checked freshness, and marks retained stale data as stale — freezing the snapshot at open time, consistent with the comment previews.
 - Modify `Display checks aggregate counts` to drop its "no per-check names in this change" limitation.
@@ -26,6 +26,6 @@ The sidebar card shows only aggregate check counts (`Checks: N passed / M failed
 ## Impact
 
 - `model.ts`: extend `CheckEntry` with `detailsUrl`/`targetUrl` and retain them in `parsePRData`; export per-entry status classification and grouping/filtering helpers so dialog groups cannot disagree with the card counts; URL validation helper for link targets.
-- `tui.tsx`: split the checks line into a `Checks:` label target plus per-status `CountTarget`s (failed keeps its warning resting color); add a checks preview dialog reusing the comment-preview dialog shell pattern (modal escape, close affordance, scrollbox, stale meta) with plain rows and per-row Open targets wired to `openBrowser`.
+- `tui.tsx`: split the checks line into a `Checks:` label target plus per-status `CountTarget`s (failed keeps its warning resting color); add a checks preview dialog reusing the comment-preview dialog shell pattern (modal escape, close affordance, scrollbox, stale meta) with plain rows whose validated targets render as terminal hyperlinks.
 - Tests: `test/model.test.ts` for classification/grouping/URL handling; `test/test-render.test.mjs` for distinct click targets, hover without layout shift, filtered/grouped/open-row dialog content, dismissal, stale meta, and narrow-width wrapping.
 - No new GitHub calls, dependencies, or breaking changes. No command-palette action in this change.

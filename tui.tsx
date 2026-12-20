@@ -289,11 +289,7 @@ function CommentPreviewDialog(props: {
 	);
 }
 
-function CheckRow(props: {
-	check: CheckEntry;
-	theme: ResolvedTheme;
-	onOpenCheck: (url: string) => void;
-}) {
+function CheckRow(props: { check: CheckEntry; theme: ResolvedTheme }) {
 	const target = checkLinkOf(props.check);
 	const outcome = () => checkOutcomeOf(props.check);
 	return (
@@ -303,10 +299,11 @@ function CheckRow(props: {
 				{outcome() ? <text fg={props.theme.text.muted}>{outcome()}</text> : null}
 			</box>
 			{target ? (
-				<box flexDirection="row" flexWrap="wrap" gap={1}>
-					<CountTarget label="Open" theme={props.theme} onPress={() => props.onOpenCheck(target)} />
-					<text flexShrink={1} fg={props.theme.text.faint}>
-						{target}
+				<box flexDirection="row" flexWrap="wrap">
+					<text flexShrink={1} fg={props.theme.markdown.link}>
+						<a href={target}>
+							<u>{target}</u>
+						</a>
 					</text>
 				</box>
 			) : null}
@@ -322,7 +319,6 @@ function ChecksPreviewDialog(props: {
 	sections: Array<{ status: CheckStatus; checks: CheckEntry[] }>;
 	grouped: boolean;
 	theme: () => ResolvedTheme;
-	onOpenCheck: (url: string) => void;
 }) {
 	const theme = () => props.theme();
 	const filtered = () => !props.grouped;
@@ -357,7 +353,7 @@ function ChecksPreviewDialog(props: {
 								</box>
 							)}
 							{section.checks.map((check) => (
-								<CheckRow check={check} theme={theme()} onOpenCheck={props.onOpenCheck} />
+								<CheckRow check={check} theme={theme()} />
 							))}
 						</box>
 					))}
@@ -589,13 +585,6 @@ export default Plugin.define({
 			context.ui.dialog.set({ size: "xlarge", centered: true });
 		}
 
-		async function openCheckRun(url: string) {
-			const message = await openBrowser(url, directory(), lifecycle.signal);
-			if (message && !lifecycle.signal.aborted) {
-				toast(`${message} ${url}`, "warning");
-			}
-		}
-
 		function openChecksPreview(filter: CheckStatus | "all") {
 			const value = pr();
 			if (!value) {
@@ -623,7 +612,6 @@ export default Plugin.define({
 					sections={sections}
 					grouped={filter === "all"}
 					theme={theme}
-					onOpenCheck={(url) => void openCheckRun(url)}
 				/>
 			));
 			context.ui.dialog.set({ size: "xlarge", centered: true });

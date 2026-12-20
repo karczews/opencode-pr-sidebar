@@ -45,19 +45,15 @@ The system SHALL open a centered xlarge preview dialog filtered to one status wh
 - **THEN** it appears in the pending group and in a pending-filtered preview showing its raw status and conclusion tokens, and is never presented as passed or failed.
 
 ### Requirement: Open a check run from the preview
-The system SHALL provide a per-row open affordance in the checks preview only for checks with a valid link target, opening that specific run in the browser while leaving the dialog open. For a check with a valid target, the validated URL SHALL remain visible as row text for manual opening. For a check without a valid target, the row SHALL show neither an open affordance nor the invalid or missing URL.
+The system SHALL render each check's validated link target as a terminal hyperlink in its preview row, with no separate open button. A check without a valid target SHALL show neither a hyperlink nor its invalid or missing URL.
 
-#### Scenario: Open a specific run
-- **WHEN** the user left-clicks a row's open affordance and the check has a valid link target
-- **THEN** the browser opens that check run's own target URL, distinct from other rows with the same check name, and the dialog remains open.
+#### Scenario: Valid target renders as a clickable link
+- **WHEN** the checks preview shows a check with a valid link target
+- **THEN** the validated URL renders as a terminal hyperlink to that check's own target, distinct from other rows with the same check name.
 
-#### Scenario: Fallback when the browser cannot launch
-- **WHEN** the user activates the open affordance over SSH, on a headless machine, or when the launcher is missing or fails
-- **THEN** the system presents the target URL for manual opening instead of failing silently, and the dialog remains open.
-
-#### Scenario: No valid target, no affordance
+#### Scenario: No valid target, no link
 - **WHEN** a check has no link target or its target is not a valid https URL
-- **THEN** its row shows the name and raw status with no open affordance and no invented link.
+- **THEN** its row shows the name and raw status with no hyperlink and no URL text.
 
 ## MODIFIED Requirements
 
