@@ -1839,7 +1839,13 @@ test("checks preview stays frozen to its snapshot behind a refresh", async () =>
 			const refresh = findButton(setup.captureSpans(), "Refresh");
 			assert.ok(refresh, "Refresh button must be visible");
 			await setup.mockMouse.click(refresh.x, refresh.y, 0);
-			await pollFor(setup, (text) => text.includes("Checks: 2 passed / 0 failed"));
+			const refreshed = await pollFor(setup, (text) =>
+				text.includes("Checks: 2 passed / 0 failed"),
+			);
+			assert.ok(
+				refreshed.includes("Checks: 2 passed / 0 failed"),
+				"sidebar refresh must complete behind the open dialog",
+			);
 			await dialogSetup.flush();
 			const frozen = await capture(dialogSetup);
 			assert.ok(frozen.includes("lint"), "open dialog keeps its snapshot rows");
@@ -1971,6 +1977,7 @@ test("checks preview Open launches each run target without closing the dialog", 
 			try {
 				await pollFor(dialogSetup, (text) => text.includes("Passed checks"));
 				const initialFrame = await capture(dialogSetup);
+				assert.ok(initialFrame.includes("broken"), "invalid-target check row remains visible");
 				assert.ok(
 					!initialFrame.includes("insecure.example"),
 					"invalid target URL text is hidden in the preview",
