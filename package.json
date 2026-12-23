@@ -70,8 +70,8 @@
 		"@opencode/client": "2.5.1",
 		"@opencode/plugin": "2.5.1",
 		"@opencode/theme": "2.5.1",
-		"@opentui/core": "0.9.17",
-		"@opentui/solid": "0.9.17",
+		"@opentui/core": "0.9.18",
+		"@opentui/solid": "0.9.18",
 		"@types/node": "26.6.12",
 		"solid-js": "1.9.19",
 		"typescript": "^7.0.2"
