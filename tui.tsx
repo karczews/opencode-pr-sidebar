@@ -733,8 +733,10 @@ export default Plugin.define({
 									disabled={state().loading}
 									onPress={() => monitor?.tick(true)}
 								/>
-								<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
-								<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
+								<Show when={pr()}>
+									<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
+									<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
+								</Show>
 							</box>
 						</>
 					) : null}

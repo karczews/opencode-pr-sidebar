@@ -26,7 +26,7 @@ The system SHALL detect the working directory's current branch and display only 
 - **THEN** the card immediately discards the previous pull request and looks up the new branch's pull request.
 
 ### Requirement: Clickable pull request number with open and copy actions
-The system SHALL make the pull request number a terminal hyperlink, visibly styled as a link, and provide Open-in-browser and Copy-URL actions with a manual-URL fallback. The pull request title SHALL NOT be a link.
+The system SHALL make the pull request number a terminal hyperlink, visibly styled as a link, and provide Open-in-browser and Copy-URL actions with a manual-URL fallback. The Open and Copy URL actions SHALL be shown only while a pull request is displayed. The pull request title SHALL NOT be a link.
 
 #### Scenario: Number is styled as a link
 - **WHEN** the card shows a pull request
@@ -47,6 +47,14 @@ The system SHALL make the pull request number a terminal hyperlink, visibly styl
 #### Scenario: Copy pull request URL
 - **WHEN** the user activates the Copy action
 - **THEN** the system copies the full pull request URL to the clipboard or reports that copying failed.
+
+#### Scenario: Actions hidden without an active pull request
+- **WHEN** the card is expanded and no pull request is displayed, whether the lookup returned an empty result, failed without a pull request, or cleared a merged or closed pull request
+- **THEN** the card shows Refresh and does not show the Copy URL or Open actions.
+
+#### Scenario: Actions visible while a pull request is displayed
+- **WHEN** the card is expanded and displays a pull request, including retained stale data after a failed refresh
+- **THEN** the card shows Refresh, Copy URL, and Open.
 
 ### Requirement: Display lifecycle and branches
 The system SHALL display the active pull request lifecycle as Open or Draft, plus head and base branch names.

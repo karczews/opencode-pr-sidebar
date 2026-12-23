@@ -967,19 +967,25 @@ export default Plugin.define({
               },
               onPress: () => monitor?.tick(true)
             }), null);
-            _$insert(_el$88, _$createComponent(ActionButton, {
-              label: "Copy URL",
-              get theme() {
-                return theme();
+            _$insert(_el$88, _$createComponent(Show, {
+              get when() {
+                return pr();
               },
-              onPress: () => void copy()
-            }), null);
-            _$insert(_el$88, _$createComponent(ActionButton, {
-              label: "Open",
-              get theme() {
-                return theme();
-              },
-              onPress: () => void open()
+              get children() {
+                return [_$createComponent(ActionButton, {
+                  label: "Copy URL",
+                  get theme() {
+                    return theme();
+                  },
+                  onPress: () => void copy()
+                }), _$createComponent(ActionButton, {
+                  label: "Open",
+                  get theme() {
+                    return theme();
+                  },
+                  onPress: () => void open()
+                })];
+              }
             }), null);
             return _el$88;
           })()] : null;
