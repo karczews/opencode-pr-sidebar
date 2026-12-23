@@ -12,7 +12,7 @@ import { Plugin } from "opentui:runtime-module:%40opencode%2Fplugin%2Ftui";
 import { useRenderer, useTerminalDimensions } from "opentui:runtime-module:%40opentui%2Fsolid";
 import { CodeRenderable, SyntaxStyle, TextAttributes, isRenderable } from "opentui:runtime-module:%40opentui%2Fcore";
 import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "opentui:runtime-module:solid-js";
-import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksLineOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, MERGE_TONE, openBrowser, summarize, unresolvedCountLabel } from "./model.js";
+import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksLineOf, checksStateSignature, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, MERGE_TONE, openBrowser, RERUN_COOLDOWN_MS, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
 const POLL_MS = 5000;
 const PREVIEW_TITLES = {
   unresolved: "Unresolved review threads",
@@ -750,6 +750,9 @@ export default Plugin.define({
       loading: false
     });
     const [expanded, setExpanded] = createSignal(true);
+    const [rerunGuard, setRerunGuard] = createSignal();
+    const [rerunClock, setRerunClock] = createSignal(0);
+    let rerunTimer;
     let monitor;
     const lifecycle = new AbortController();
     const directory = () => {
@@ -795,6 +798,111 @@ export default Plugin.define({
       if (!lifecycle.signal.aborted) {
         toast(ok ? "PR URL copied" : "Could not copy PR URL", ok ? "success" : "error");
       }
+    }
+    const rerunKeyOf = value => `${directory()}\0${value.url}`;
+    const clearRerunTimer = () => {
+      if (rerunTimer !== undefined) {
+        clearTimeout(rerunTimer);
+        rerunTimer = undefined;
+      }
+    };
+    const armRerunTimer = () => {
+      clearRerunTimer();
+      rerunTimer = setTimeout(() => {
+        rerunTimer = undefined;
+        setRerunClock(value => value + 1);
+      }, RERUN_COOLDOWN_MS);
+      rerunTimer.unref?.();
+    };
+    function rerunAction() {
+      rerunClock();
+      const value = pr();
+      return rerunActionState({
+        pr: value,
+        prKey: value ? rerunKeyOf(value) : "",
+        guard: rerunGuard(),
+        stale: state().error !== "",
+        now: Date.now()
+      });
+    }
+    const releaseRerunGuard = guard => {
+      setRerunGuard(existing => existing === guard ? undefined : existing);
+      clearRerunTimer();
+    };
+    const reportRerunResult = (result, guard) => {
+      if (result.requested.length === 0) {
+        if (result.failed.length > 0) {
+          toast("Could not rerun failed checks", "error");
+        }
+        releaseRerunGuard(guard);
+        return;
+      }
+      if (result.failed.length > 0) {
+        toast(`Rerun requested for ${result.requested.length} of ${result.requested.length + result.failed.length} failed workflow runs`, "warning");
+      } else {
+        toast(`Rerun requested for ${result.requested.length} ${result.requested.length === 1 ? "failed workflow run" : "failed workflow runs"}`, "success");
+      }
+      setRerunGuard(existing => existing === guard ? {
+        ...existing,
+        inFlight: false
+      } : existing);
+      monitor?.tick(true);
+    };
+    async function startRerun(value, targetDirectory, targetKey, baselineSignature) {
+      const guard = {
+        prKey: targetKey,
+        confirmedAt: Date.now(),
+        baselineSignature,
+        inFlight: true
+      };
+      setRerunGuard(guard);
+      armRerunTimer();
+      try {
+        const result = await rerunFailedRuns(value, targetDirectory, lifecycle.signal);
+        if (lifecycle.signal.aborted) {
+          return;
+        }
+        const active = pr();
+        if (!active || rerunKeyOf(active) !== targetKey) {
+          return;
+        }
+        reportRerunResult(result, guard);
+      } catch {
+        if (lifecycle.signal.aborted) {
+          return;
+        }
+        toast("Could not rerun failed checks", "error");
+        releaseRerunGuard(guard);
+      }
+    }
+    async function rerun() {
+      const value = pr();
+      if (!value || rerunAction() !== "enabled") {
+        return;
+      }
+      const runIds = rerunRunIdsOf(value);
+      if (runIds.length === 0) {
+        return;
+      }
+      const targetDirectory = directory();
+      const targetKey = rerunKeyOf(value);
+      const baselineSignature = checksStateSignature(value.statusCheckRollup);
+      const confirmed = await context.ui.dialog.confirm({
+        title: "Rerun failed checks",
+        message: `Rerun failed jobs for ${runIds.length} ${runIds.length === 1 ? "failed workflow run" : "failed workflow runs"} on PR #${value.number}?`,
+        label: {
+          confirm: "Rerun",
+          cancel: "Cancel"
+        }
+      });
+      if (confirmed !== true || lifecycle.signal.aborted) {
+        return;
+      }
+      const current = pr();
+      if (!current || rerunKeyOf(current) !== targetKey || directory() !== targetDirectory || rerunAction() !== "enabled") {
+        return;
+      }
+      await startRerun(value, targetDirectory, targetKey, baselineSignature);
     }
     function openCommentPreview(mode) {
       const value = pr();
@@ -863,6 +971,16 @@ export default Plugin.define({
       });
     }
     function Card() {
+      let activeRerunKey = "";
+      createEffect(() => {
+        const value = pr();
+        const key = value ? rerunKeyOf(value) : "";
+        if (key !== activeRerunKey) {
+          activeRerunKey = key;
+          clearRerunTimer();
+          setRerunGuard(undefined);
+        }
+      });
       onMount(() => {
         monitor = createMonitor({
           directory,
@@ -877,6 +995,7 @@ export default Plugin.define({
         onCleanup(() => clearInterval(timer));
       });
       onCleanup(() => {
+        clearRerunTimer();
         monitor?.stop();
         monitor = undefined;
       });
@@ -950,45 +1069,55 @@ export default Plugin.define({
               _$effect(_$p => _$setProp(_el$87, "fg", theme().text.feedback.warning.base, _$p));
               return _el$87;
             }
-          }), (() => {
-            var _el$88 = _$createElement("box");
-            _$setProp(_el$88, "flexDirection", "row");
-            _$setProp(_el$88, "gap", 1);
-            _$setProp(_el$88, "flexWrap", "wrap");
-            _$insert(_el$88, _$createComponent(ActionButton, {
-              get label() {
-                return state().loading ? "Refreshing" : "Refresh";
-              },
-              get theme() {
-                return theme();
-              },
-              get disabled() {
-                return state().loading;
-              },
-              onPress: () => monitor?.tick(true)
-            }), null);
-            _$insert(_el$88, _$createComponent(Show, {
-              get when() {
-                return pr();
-              },
-              get children() {
-                return [_$createComponent(ActionButton, {
-                  label: "Copy URL",
-                  get theme() {
-                    return theme();
-                  },
-                  onPress: () => void copy()
-                }), _$createComponent(ActionButton, {
-                  label: "Open",
-                  get theme() {
-                    return theme();
-                  },
-                  onPress: () => void open()
-                })];
-              }
-            }), null);
-            return _el$88;
-          })()] : null;
+          }), _$createComponent(Show, {
+            get when() {
+              return rerunAction() !== "hidden" || Boolean(pr());
+            },
+            get children() {
+              var _el$88 = _$createElement("box");
+              _$setProp(_el$88, "flexDirection", "row");
+              _$setProp(_el$88, "gap", 1);
+              _$setProp(_el$88, "flexWrap", "wrap");
+              _$insert(_el$88, _$createComponent(Show, {
+                get when() {
+                  return rerunAction() !== "hidden";
+                },
+                get children() {
+                  return _$createComponent(ActionButton, {
+                    label: "Rerun",
+                    get theme() {
+                      return theme();
+                    },
+                    get disabled() {
+                      return rerunAction() === "disabled";
+                    },
+                    onPress: () => void rerun()
+                  });
+                }
+              }), null);
+              _$insert(_el$88, _$createComponent(Show, {
+                get when() {
+                  return pr();
+                },
+                get children() {
+                  return [_$createComponent(ActionButton, {
+                    label: "Copy URL",
+                    get theme() {
+                      return theme();
+                    },
+                    onPress: () => void copy()
+                  }), _$createComponent(ActionButton, {
+                    label: "Open",
+                    get theme() {
+                      return theme();
+                    },
+                    onPress: () => void open()
+                  })];
+                }
+              }), null);
+              return _el$88;
+            }
+          })] : null;
         })(), null);
         _$effect(_p$ => {
           var _v$26 = sidebarVisible(),

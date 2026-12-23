@@ -33,6 +33,7 @@ import {
 	checkStatusOf,
 	checksByStatus,
 	checksLineOf,
+	checksStateSignature,
 	clean,
 	commentPreviewMarkdown,
 	copyToClipboard,
@@ -42,6 +43,12 @@ import {
 	openBrowser,
 	type PreviewMode,
 	type PullRequest,
+	RERUN_COOLDOWN_MS,
+	rerunActionState,
+	rerunFailedRuns,
+	type RerunGuard,
+	type RerunResult,
+	rerunRunIdsOf,
 	type Snapshot,
 	summarize,
 	type Tone,
@@ -553,6 +560,9 @@ export default Plugin.define({
 			loading: false,
 		});
 		const [expanded, setExpanded] = createSignal(true);
+		const [rerunGuard, setRerunGuard] = createSignal<RerunGuard | undefined>();
+		const [rerunClock, setRerunClock] = createSignal(0);
+		let rerunTimer: ReturnType<typeof setTimeout> | undefined;
 		let monitor: Monitor | undefined;
 		const lifecycle = new AbortController();
 
@@ -604,6 +614,125 @@ export default Plugin.define({
 			if (!lifecycle.signal.aborted) {
 				toast(ok ? "PR URL copied" : "Could not copy PR URL", ok ? "success" : "error");
 			}
+		}
+
+		const rerunKeyOf = (value: Pick<PullRequest, "url">) => `${directory()}\0${value.url}`;
+		const clearRerunTimer = () => {
+			if (rerunTimer !== undefined) {
+				clearTimeout(rerunTimer);
+				rerunTimer = undefined;
+			}
+		};
+		const armRerunTimer = () => {
+			clearRerunTimer();
+			rerunTimer = setTimeout(() => {
+				rerunTimer = undefined;
+				setRerunClock((value) => value + 1);
+			}, RERUN_COOLDOWN_MS);
+			rerunTimer.unref?.();
+		};
+		function rerunAction() {
+			rerunClock();
+			const value = pr();
+			return rerunActionState({
+				pr: value,
+				prKey: value ? rerunKeyOf(value) : "",
+				guard: rerunGuard(),
+				stale: state().error !== "",
+				now: Date.now(),
+			});
+		}
+
+		const releaseRerunGuard = (guard: RerunGuard) => {
+			setRerunGuard((existing) => (existing === guard ? undefined : existing));
+			clearRerunTimer();
+		};
+		const reportRerunResult = (result: RerunResult, guard: RerunGuard) => {
+			if (result.requested.length === 0) {
+				if (result.failed.length > 0) {
+					toast("Could not rerun failed checks", "error");
+				}
+				releaseRerunGuard(guard);
+				return;
+			}
+			if (result.failed.length > 0) {
+				toast(
+					`Rerun requested for ${result.requested.length} of ${result.requested.length + result.failed.length} failed workflow runs`,
+					"warning",
+				);
+			} else {
+				toast(
+					`Rerun requested for ${result.requested.length} ${result.requested.length === 1 ? "failed workflow run" : "failed workflow runs"}`,
+					"success",
+				);
+			}
+			setRerunGuard((existing) =>
+				existing === guard ? { ...existing, inFlight: false } : existing,
+			);
+			monitor?.tick(true);
+		};
+		async function startRerun(
+			value: PullRequest,
+			targetDirectory: string,
+			targetKey: string,
+			baselineSignature: string,
+		) {
+			const guard: RerunGuard = {
+				prKey: targetKey,
+				confirmedAt: Date.now(),
+				baselineSignature,
+				inFlight: true,
+			};
+			setRerunGuard(guard);
+			armRerunTimer();
+			try {
+				const result = await rerunFailedRuns(value, targetDirectory, lifecycle.signal);
+				if (lifecycle.signal.aborted) {
+					return;
+				}
+				const active = pr();
+				if (!active || rerunKeyOf(active) !== targetKey) {
+					return;
+				}
+				reportRerunResult(result, guard);
+			} catch {
+				if (lifecycle.signal.aborted) {
+					return;
+				}
+				toast("Could not rerun failed checks", "error");
+				releaseRerunGuard(guard);
+			}
+		}
+		async function rerun() {
+			const value = pr();
+			if (!value || rerunAction() !== "enabled") {
+				return;
+			}
+			const runIds = rerunRunIdsOf(value);
+			if (runIds.length === 0) {
+				return;
+			}
+			const targetDirectory = directory();
+			const targetKey = rerunKeyOf(value);
+			const baselineSignature = checksStateSignature(value.statusCheckRollup);
+			const confirmed = await context.ui.dialog.confirm({
+				title: "Rerun failed checks",
+				message: `Rerun failed jobs for ${runIds.length} ${runIds.length === 1 ? "failed workflow run" : "failed workflow runs"} on PR #${value.number}?`,
+				label: { confirm: "Rerun", cancel: "Cancel" },
+			});
+			if (confirmed !== true || lifecycle.signal.aborted) {
+				return;
+			}
+			const current = pr();
+			if (
+				!current ||
+				rerunKeyOf(current) !== targetKey ||
+				directory() !== targetDirectory ||
+				rerunAction() !== "enabled"
+			) {
+				return;
+			}
+			await startRerun(value, targetDirectory, targetKey, baselineSignature);
 		}
 
 		function openCommentPreview(mode: PreviewMode) {
@@ -671,6 +800,16 @@ export default Plugin.define({
 		}
 
 		function Card() {
+			let activeRerunKey = "";
+			createEffect(() => {
+				const value = pr();
+				const key = value ? rerunKeyOf(value) : "";
+				if (key !== activeRerunKey) {
+					activeRerunKey = key;
+					clearRerunTimer();
+					setRerunGuard(undefined);
+				}
+			});
 			onMount(() => {
 				monitor = createMonitor({ directory, publish: setState });
 				monitor.tick();
@@ -682,6 +821,7 @@ export default Plugin.define({
 				onCleanup(() => clearInterval(timer));
 			});
 			onCleanup(() => {
+				clearRerunTimer();
 				monitor?.stop();
 				monitor = undefined;
 			});
@@ -726,18 +866,22 @@ export default Plugin.define({
 							<Show when={state().error}>
 								<text fg={theme().text.feedback.warning.base}>{errorText()}</text>
 							</Show>
-							<box flexDirection="row" gap={1} flexWrap="wrap">
-								<ActionButton
-									label={state().loading ? "Refreshing" : "Refresh"}
-									theme={theme()}
-									disabled={state().loading}
-									onPress={() => monitor?.tick(true)}
-								/>
-								<Show when={pr()}>
-									<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
-									<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
-								</Show>
-							</box>
+							<Show when={rerunAction() !== "hidden" || Boolean(pr())}>
+								<box flexDirection="row" gap={1} flexWrap="wrap">
+									<Show when={rerunAction() !== "hidden"}>
+										<ActionButton
+											label="Rerun"
+											theme={theme()}
+											disabled={rerunAction() === "disabled"}
+											onPress={() => void rerun()}
+										/>
+									</Show>
+									<Show when={pr()}>
+										<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
+										<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
+									</Show>
+								</box>
+							</Show>
 						</>
 					) : null}
 				</box>

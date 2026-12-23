@@ -35,6 +35,7 @@ const PR_VIEW = {
 			name: "lint",
 			status: "COMPLETED",
 			conclusion: "FAILURE",
+			detailsUrl: "https://github.com/owner/repo/actions/runs/101/job/201",
 		},
 	],
 	updatedAt: "2026-11-08T12:00:00Z",
@@ -229,6 +230,10 @@ function setupWorktree({
 			"#!/bin/sh",
 			`echo "gh-called $*" >> ${join(dir, "calls.log")}`,
 			`if [ -f ${join(dir, "fail-now")} ]; then echo "network down" >&2; exit 1; fi`,
+			'if [ "$1" = "run" ] && [ "$2" = "rerun" ]; then',
+			`  if [ -f ${join(dir, "fail-rerun")} ] || [ -f ${join(dir, "fail-rerun-$3")} ]; then echo "rerun failed" >&2; exit 1; fi`,
+			"  exit 0",
+			"fi",
 			'case "$GH_MODE" in',
 			'  absent) if [ "$1" = "pr" ]; then echo "[]"; exit 0; fi; echo "no pull requests found for branch" >&2; exit 1;;',
 			'  auth) echo "HTTP 401 Bad credentials" >&2; exit 1;;',
@@ -420,9 +425,11 @@ async function setupPlugin(directory, toasts = []) {
 	const dialog = {
 		opens: [],
 		sets: [],
+		confirms: [],
 		clears: 0,
 		events: [],
 	};
+	let confirmResult = true;
 	let selectionClears = 0;
 	const context = {
 		options: {},
@@ -474,7 +481,10 @@ async function setupPlugin(directory, toasts = []) {
 					dialog.events.push("dialog.clear");
 				},
 				alert: async () => {},
-				confirm: async () => true,
+				confirm: async (options) => {
+					dialog.confirms.push(options);
+					return confirmResult;
+				},
 				prompt: async () => undefined,
 				select: async () => undefined,
 			},
@@ -490,6 +500,9 @@ async function setupPlugin(directory, toasts = []) {
 		events,
 		dialog,
 		toasts,
+		setConfirmResult(value) {
+			confirmResult = value;
+		},
 		get selectionClears() {
 			return selectionClears;
 		},
@@ -509,6 +522,20 @@ async function capture(setup) {
 	for (let attempt = 0; ; attempt++) {
 		try {
 			return setup.captureCharFrame();
+		} catch (error) {
+			if (attempt >= 20 || !String(error).includes("OutputBusy")) {
+				throw error;
+			}
+			await setup.flush();
+			await sleep(50);
+		}
+	}
+}
+
+async function captureSpans(setup) {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return setup.captureSpans();
 		} catch (error) {
 			if (attempt >= 20 || !String(error).includes("OutputBusy")) {
 				throw error;
@@ -551,6 +578,16 @@ async function waitForLog(logPath, predicate, label, { timeoutMs = 15_000, inter
 		lines = readLogLines(logPath);
 	}
 	return lines;
+}
+
+async function waitForCondition(predicate, label, { timeoutMs = 15_000, intervalMs = 25 } = {}) {
+	const start = Date.now();
+	while (!predicate()) {
+		if (Date.now() - start > timeoutMs) {
+			throw new Error(`waitForCondition timeout (${timeoutMs}ms): ${label}`);
+		}
+		await sleep(intervalMs);
+	}
 }
 
 async function awaitStableFrame(
@@ -648,11 +685,32 @@ function findTextOnRow(spans, needle, y) {
 }
 
 function findButton(spans, label) {
-	// Buttons share the footer row with "Copy URL" when a PR is shown; when no
-	// PR is shown the row has only Refresh, so anchor on either label.
-	const anchor = findText(spans, "Copy URL") ?? findText(spans, "Refresh");
-	assert.ok(anchor, "actions row must be visible");
+	// Buttons share the footer row when any footer action is visible.
+	const anchor =
+		findText(spans, "Copy URL") ?? findText(spans, "Rerun") ?? findText(spans, "Refresh");
+	if (!anchor) {
+		return null;
+	}
 	return findTextOnRow(spans, label, anchor.y);
+}
+
+async function invokePaletteCommand(setup, id) {
+	const command = setup.__harness.layers
+		.flatMap((layer) => layer.commands ?? [])
+		.find((candidate) => candidate.id === id);
+	assert.ok(command, `palette command ${id} must be registered`);
+	if (typeof command.enabled === "function") {
+		assert.ok(command.enabled(), `palette command ${id} must be enabled`);
+	}
+	await command.run();
+	await setup.flush();
+}
+
+async function clickButton(setup, label) {
+	const at = findButton(await captureSpans(setup), label);
+	assert.ok(at, `${label} button must be visible`);
+	await setup.mockMouse.click(at.x, at.y, 0);
+	await setup.flush();
 }
 
 // Spans above the actions row, so the "Open" button never counts as a status line.
@@ -721,10 +779,11 @@ test("sidebar card renders every P0 field for the current-branch PR", async () =
 			"1 unresolved / 5 total",
 			"Updated",
 			"Checked",
-			"Refresh",
+			"Rerun",
 		]) {
 			assert.ok(frame.includes(expected), `missing ${JSON.stringify(expected)}`);
 		}
+		assert.ok(!frame.includes("Refresh"), "footer must not show a Refresh button");
 		assert.ok(!frame.includes("STALE"), "must not show stale state on success");
 	});
 });
@@ -754,7 +813,8 @@ test("sidebar card shows the explicit empty state when the branch has no open PR
 			"empty result needs no counts query",
 		);
 		const spans = setup.captureSpans();
-		assert.ok(findButton(spans, "Refresh"), "Refresh button must be visible");
+		assert.equal(findButton(spans, "Rerun"), null, "Rerun button must be hidden");
+		assert.equal(findButton(spans, "Refresh"), null, "Refresh button must be hidden");
 		assert.equal(findButton(spans, "Copy URL"), null, "Copy URL button must be hidden");
 		assert.equal(findButton(spans, "Open"), null, "Open button must be hidden");
 	});
@@ -822,7 +882,8 @@ test("sidebar card shows authentication errors without PR data", async () => {
 		assert.ok(!frame.includes("STALE"), "initial failure is not stale data");
 		assert.ok(!frame.includes("No active pull request"), "auth failure is not an empty result");
 		const spans = setup.captureSpans();
-		assert.ok(findButton(spans, "Refresh"), "Refresh button must be visible");
+		assert.equal(findButton(spans, "Rerun"), null, "Rerun button must be hidden");
+		assert.equal(findButton(spans, "Refresh"), null, "Refresh button must be hidden");
 		assert.equal(findButton(spans, "Copy URL"), null, "Copy URL button must be hidden");
 		assert.equal(findButton(spans, "Open"), null, "Open button must be hidden");
 	});
@@ -835,7 +896,8 @@ test("sidebar card shows rate-limit errors without PR data", async () => {
 		assert.ok(!frame.includes("#42"), "must not invent PR data");
 		assert.ok(!frame.includes("No active pull request"), "rate limit is not an empty result");
 		const spans = setup.captureSpans();
-		assert.ok(findButton(spans, "Refresh"), "Refresh button must be visible");
+		assert.equal(findButton(spans, "Rerun"), null, "Rerun button must be hidden");
+		assert.equal(findButton(spans, "Refresh"), null, "Refresh button must be hidden");
 		assert.equal(findButton(spans, "Copy URL"), null, "Copy URL button must be hidden");
 		assert.equal(findButton(spans, "Open"), null, "Open button must be hidden");
 	});
@@ -848,20 +910,18 @@ test("sidebar card shows CLI-unavailable errors without PR data", async () => {
 		assert.ok(!frame.includes("#42"), "must not invent PR data");
 		assert.ok(!frame.includes("No active pull request"), "CLI failure is not an empty result");
 		const spans = setup.captureSpans();
-		assert.ok(findButton(spans, "Refresh"), "Refresh button must be visible");
+		assert.equal(findButton(spans, "Rerun"), null, "Rerun button must be hidden");
+		assert.equal(findButton(spans, "Refresh"), null, "Refresh button must be hidden");
 		assert.equal(findButton(spans, "Copy URL"), null, "Copy URL button must be hidden");
 		assert.equal(findButton(spans, "Open"), null, "Open button must be hidden");
 	});
 });
 
-test("sidebar card keeps stale data and offers refresh after failures", async () => {
+test("sidebar card keeps stale data and offers palette refresh and rerun after failures", async () => {
 	await runCase({}, async (setup, { dir }) => {
 		await pollFor(setup, (text) => text.includes("Example smoke PR"));
 		writeFileSync(join(dir, "fail-now"), "1\n");
-		const spans = setup.captureSpans();
-		const at = findText(spans, "Refresh");
-		assert.ok(at, "Refresh button must be visible");
-		await setup.mockMouse.click(at.x, at.y, 0);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
 		const frame = await pollFor(setup, (text) => text.includes("STALE"), {
 			timeoutMs: 15_000,
 		});
@@ -870,11 +930,224 @@ test("sidebar card keeps stale data and offers refresh after failures", async ()
 		assert.ok(frame.includes("PR refresh failed"), "must name the failure kind");
 		assert.ok(!frame.includes("No active pull request"), "stale failure is not an empty result");
 		const staleSpans = setup.captureSpans();
+		assert.ok(findButton(staleSpans, "Rerun"), "Rerun must remain visible with stale failures");
 		assert.ok(
 			findButton(staleSpans, "Copy URL"),
 			"Copy URL button must remain visible with stale data",
 		);
 		assert.ok(findButton(staleSpans, "Open"), "Open button must remain visible with stale data");
+		assert.equal(findButton(staleSpans, "Refresh"), null, "Refresh button must be hidden");
+	});
+});
+
+const RERUN_CHECK_RUNS = [
+	{
+		__typename: "CheckRun",
+		name: "lint",
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/101/job/201",
+	},
+	{
+		__typename: "CheckRun",
+		name: "test",
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/101/job/202",
+	},
+	{
+		__typename: "CheckRun",
+		name: "build",
+		status: "COMPLETED",
+		conclusion: "TIMED_OUT",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/202/job/301",
+	},
+];
+
+test("Rerun is hidden when failed checks are not rerunnable Actions runs", async () => {
+	for (const statusCheckRollup of [
+		[{ __typename: "StatusContext", context: "external", state: "FAILURE" }],
+		[
+			{
+				__typename: "CheckRun",
+				name: "custom check",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://checks.example.com/run/1",
+			},
+		],
+	]) {
+		await runCase({ pr: { statusCheckRollup } }, async (setup) => {
+			const frame = await pollFor(
+				setup,
+				(text) => text.includes("Example smoke PR") && text.includes("1 failed"),
+			);
+			assert.ok(frame.includes("1 failed"));
+			const spans = await captureSpans(setup);
+			assert.ok(findButton(spans, "Copy URL"), "Copy URL must stay visible");
+			assert.ok(findButton(spans, "Open"), "Open must stay visible");
+			assert.equal(findButton(spans, "Rerun"), null, "Rerun must be hidden");
+			assert.equal(findButton(spans, "Refresh"), null, "Refresh must be hidden");
+		});
+	}
+});
+
+test("Rerun confirmation can be cancelled without rerunning or suppressing", async () => {
+	await runCase({}, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		harness.setConfirmResult(false);
+		await clickButton(setup, "Rerun");
+		assert.equal(harness.dialog.confirms.length, 1);
+		assert.equal(harness.dialog.confirms[0].title, "Rerun failed checks");
+		assert.ok(harness.dialog.confirms[0].message.includes("PR #42"));
+		assert.ok(harness.dialog.confirms[0].message.includes("1 failed workflow run"));
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("run rerun")).length,
+			0,
+			"cancel must not invoke gh run rerun",
+		);
+		assert.equal(harness.toasts.length, 0, "cancel must not toast");
+		await clickButton(setup, "Rerun");
+		assert.equal(harness.dialog.confirms.length, 2, "Rerun must remain available after cancel");
+	});
+});
+
+test("Rerun confirms, reruns distinct runs, toasts, and suppresses further clicks", async () => {
+	await runCase({ pr: { statusCheckRollup: RERUN_CHECK_RUNS } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const prListCount = () => ghCalls(dir).filter((line) => line.includes("pr list")).length;
+		const prListsBefore = prListCount();
+		await clickButton(setup, "Rerun");
+		assert.equal(harness.dialog.confirms.length, 1);
+		assert.equal(harness.dialog.confirms[0].title, "Rerun failed checks");
+		assert.ok(harness.dialog.confirms[0].message.includes("PR #42"));
+		assert.ok(harness.dialog.confirms[0].message.includes("2 failed workflow runs"));
+		await waitForLog(
+			join(dir, "calls.log"),
+			(lines) => lines.filter((line) => line.includes("run rerun")).length >= 2,
+			"both distinct failed workflow runs rerun",
+		);
+		await waitForCondition(() => harness.toasts.length > 0, "rerun success toast");
+		assert.deepEqual(
+			ghCalls(dir).filter((line) => line.includes("run rerun")),
+			[
+				"gh-called run rerun 101 --failed --repo owner/repo",
+				"gh-called run rerun 202 --failed --repo owner/repo",
+			],
+		);
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "Rerun requested for 2 failed workflow runs",
+			variant: "success",
+		});
+		await waitForLog(
+			join(dir, "calls.log"),
+			(lines) => lines.filter((line) => line.includes("pr list")).length > prListsBefore,
+			"forced refresh after rerun",
+		);
+		await clickButton(setup, "Rerun");
+		assert.equal(harness.dialog.confirms.length, 1, "Rerun must stay suppressed");
+	});
+});
+
+test("Rerun stays suppressed on unchanged or stale state and hides after fresh success", async () => {
+	await runCase({}, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const prListCount = () => ghCalls(dir).filter((line) => line.includes("pr list")).length;
+		const beforeRerun = prListCount();
+		await clickButton(setup, "Rerun");
+		await waitForCondition(() => harness.toasts.length > 0, "rerun success toast");
+		await waitForLog(
+			join(dir, "calls.log"),
+			(lines) => lines.filter((line) => line.includes("pr list")).length > beforeRerun,
+			"forced refresh after rerun",
+		);
+
+		const beforeUnchanged = prListCount();
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await waitForLog(
+			join(dir, "calls.log"),
+			(lines) => lines.filter((line) => line.includes("pr list")).length > beforeUnchanged,
+			"unchanged refresh",
+		);
+		await clickButton(setup, "Rerun");
+		assert.equal(harness.dialog.confirms.length, 1, "unchanged state must stay suppressed");
+
+		writeFileSync(join(dir, "fail-now"), "1\n");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("STALE"));
+		await clickButton(setup, "Rerun");
+		assert.equal(harness.dialog.confirms.length, 1, "stale state must stay suppressed");
+
+		rmSync(join(dir, "fail-now"), { force: true });
+		writeFileSync(
+			join(dir, "pr.json"),
+			JSON.stringify([
+				{
+					...PR_VIEW,
+					statusCheckRollup: [
+						{
+							__typename: "CheckRun",
+							name: "build",
+							status: "COMPLETED",
+							conclusion: "SUCCESS",
+							detailsUrl: "https://github.com/owner/repo/actions/runs/303/job/401",
+						},
+						{
+							__typename: "CheckRun",
+							name: "lint",
+							status: "COMPLETED",
+							conclusion: "SUCCESS",
+							detailsUrl: "https://github.com/owner/repo/actions/runs/303/job/402",
+						},
+					],
+				},
+			]),
+		);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		const refreshed = await pollFor(
+			setup,
+			(text) => text.includes("Checks: 2 passed / 0 failed") && !text.includes("STALE"),
+		);
+		assert.ok(refreshed.includes("Checks: 2 passed / 0 failed"));
+		const spans = await captureSpans(setup);
+		assert.equal(findButton(spans, "Rerun"), null, "Rerun must hide with no failures");
+		assert.ok(findButton(spans, "Copy URL"), "Copy URL must remain visible");
+	});
+});
+
+test("Rerun reports complete and partial failures with the right suppression", async () => {
+	await runCase({ pr: { statusCheckRollup: RERUN_CHECK_RUNS } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		writeFileSync(join(dir, "fail-rerun"), "1\n");
+		await clickButton(setup, "Rerun");
+		await waitForCondition(() => harness.toasts.length > 0, "complete failure toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "Could not rerun failed checks",
+			variant: "error",
+		});
+		await clickButton(setup, "Rerun");
+		assert.equal(harness.dialog.confirms.length, 2, "complete failure must allow retry");
+	});
+
+	await runCase({ pr: { statusCheckRollup: RERUN_CHECK_RUNS } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		writeFileSync(join(dir, "fail-rerun-101"), "1\n");
+		await clickButton(setup, "Rerun");
+		await waitForCondition(() => harness.toasts.length > 0, "partial failure toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "Rerun requested for 1 of 2 failed workflow runs",
+			variant: "warning",
+		});
+		await clickButton(setup, "Rerun");
+		assert.equal(harness.dialog.confirms.length, 1, "partial failure must stay suppressed");
 	});
 });
 
@@ -1362,9 +1635,7 @@ test("comment preview shows snapshot identity and stale warning", async () => {
 	await runCase({}, async (setup, { dir }) => {
 		await pollFor(setup, (text) => text.includes("Example smoke PR"));
 		writeFileSync(join(dir, "fail-now"), "1\n");
-		const refresh = findButton(setup.captureSpans(), "Refresh");
-		assert.ok(refresh, "Refresh button must be visible");
-		await setup.mockMouse.click(refresh.x, refresh.y, 0);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
 		await pollFor(setup, (text) => text.includes("STALE"));
 		const at = findTextExact(setup.captureSpans(), "1 unresolved");
 		assert.ok(at, "unresolved count must be visible while stale");
@@ -1544,31 +1815,19 @@ test("sidebar card clears an active PR after merge or close and refresh cannot r
 		await runCase({}, async (setup, { dir }) => {
 			await pollFor(setup, (text) => text.includes("Example smoke PR"));
 			writeFileSync(join(dir, "pr.json"), JSON.stringify([{ ...PR_VIEW, state: terminal }]));
-			const refresh = findButton(setup.captureSpans(), "Refresh");
-			assert.ok(refresh, "Refresh must be visible");
-			await setup.mockMouse.click(refresh.x, refresh.y, 0);
+			await invokePaletteCommand(setup, "pr-sidebar.refresh");
 			const cleared = await pollFor(setup, (text) => text.includes("No active pull request"));
 			assert.ok(cleared.includes("No active pull request"));
 			assert.ok(!cleared.includes("#42"), `must clear ${terminal} PR`);
 			const clearedSpans = setup.captureSpans();
-			assert.ok(
-				findButton(clearedSpans, "Refresh"),
-				"Refresh must remain available in the empty state",
-			);
-			assert.equal(
-				findButton(clearedSpans, "Copy URL"),
-				null,
-				`Copy URL button must be hidden after ${terminal} clears the PR`,
-			);
-			assert.equal(
-				findButton(clearedSpans, "Open"),
-				null,
-				`Open button must be hidden after ${terminal} clears the PR`,
-			);
-			const manual = findButton(setup.captureSpans(), "Refresh");
-			assert.ok(manual, "Refresh must remain available in the empty state");
-			await setup.mockMouse.click(manual.x, manual.y, 0);
-			await setup.flush();
+			for (const label of ["Rerun", "Refresh", "Copy URL", "Open"]) {
+				assert.equal(
+					findButton(clearedSpans, label),
+					null,
+					`${label} button must be hidden after ${terminal} clears the PR`,
+				);
+			}
+			await invokePaletteCommand(setup, "pr-sidebar.refresh");
 			await sleep(300);
 			const afterManual = await capture(setup);
 			assert.ok(!afterManual.includes("#42"), "manual refresh must not restore a historical PR");
@@ -2072,9 +2331,7 @@ test("checks preview stays frozen to its snapshot behind a refresh", async () =>
 					},
 				]),
 			);
-			const refresh = findButton(setup.captureSpans(), "Refresh");
-			assert.ok(refresh, "Refresh button must be visible");
-			await setup.mockMouse.click(refresh.x, refresh.y, 0);
+			await invokePaletteCommand(setup, "pr-sidebar.refresh");
 			const refreshed = await pollFor(setup, (text) =>
 				text.includes("Checks: 2 passed / 0 failed"),
 			);
@@ -2097,9 +2354,7 @@ test("checks preview shows snapshot identity and stale warning", async () => {
 	await runCase({}, async (setup, { dir }) => {
 		await pollFor(setup, (text) => text.includes("Example smoke PR"));
 		writeFileSync(join(dir, "fail-now"), "1\n");
-		const refresh = findButton(setup.captureSpans(), "Refresh");
-		assert.ok(refresh, "Refresh button must be visible");
-		await setup.mockMouse.click(refresh.x, refresh.y, 0);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
 		await pollFor(setup, (text) => text.includes("STALE"));
 		const at = findTextExact(setup.captureSpans(), "1 failed");
 		assert.ok(at, "failed count must be visible while stale");
@@ -2492,10 +2747,8 @@ test("checks preview keeps failure detail frozen behind a refresh and wraps long
 						]),
 					),
 				);
-				const refresh = findButton(setup.captureSpans(), "Refresh");
-				assert.ok(refresh, "Refresh button must be visible");
 				const before = ghCalls(dir).filter((line) => line.includes("commits(last: 1)")).length;
-				await setup.mockMouse.click(refresh.x, refresh.y, 0);
+				await invokePaletteCommand(setup, "pr-sidebar.refresh");
 				await waitForLog(
 					join(dir, "calls.log"),
 					(lines) => lines.filter((line) => line.includes("commits(last: 1)")).length > before,
