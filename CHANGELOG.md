@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.5.0...v0.6.0) (2026-12-23)
+
+
+### Features
+
+* **pr-sidebar:** hide PR actions without active PR ([#76](https://github.com/karczews/opencode-pr-sidebar/issues/76)) ([fb217d9](https://github.com/karczews/opencode-pr-sidebar/commit/fb217d9c15ce814e8d615a900c3518fe66286782))
+
 ## [0.5.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.4.0...v0.5.0) (2026-12-20)
 
 
