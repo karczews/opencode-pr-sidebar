@@ -66,7 +66,7 @@
 		}
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.10",
+		"@biomejs/biome": "2.6.11",
 		"@opencode/client": "2.5.1",
 		"@opencode/plugin": "2.5.1",
 		"@opencode/theme": "2.5.1",
