@@ -648,8 +648,9 @@ function findTextOnRow(spans, needle, y) {
 }
 
 function findButton(spans, label) {
-	// Buttons share the footer row with "Copy URL"; avoid matching body words.
-	const anchor = findText(spans, "Copy URL");
+	// Buttons share the footer row with "Copy URL" when a PR is shown; when no
+	// PR is shown the row has only Refresh, so anchor on either label.
+	const anchor = findText(spans, "Copy URL") ?? findText(spans, "Refresh");
 	assert.ok(anchor, "actions row must be visible");
 	return findTextOnRow(spans, label, anchor.y);
 }
@@ -752,6 +753,10 @@ test("sidebar card shows the explicit empty state when the branch has no open PR
 			!calls.some((line) => line.includes("graphql")),
 			"empty result needs no counts query",
 		);
+		const spans = setup.captureSpans();
+		assert.ok(findButton(spans, "Refresh"), "Refresh button must be visible");
+		assert.equal(findButton(spans, "Copy URL"), null, "Copy URL button must be hidden");
+		assert.equal(findButton(spans, "Open"), null, "Open button must be hidden");
 	});
 });
 
@@ -816,6 +821,10 @@ test("sidebar card shows authentication errors without PR data", async () => {
 		assert.ok(!frame.includes("#42"), "must not invent PR data");
 		assert.ok(!frame.includes("STALE"), "initial failure is not stale data");
 		assert.ok(!frame.includes("No active pull request"), "auth failure is not an empty result");
+		const spans = setup.captureSpans();
+		assert.ok(findButton(spans, "Refresh"), "Refresh button must be visible");
+		assert.equal(findButton(spans, "Copy URL"), null, "Copy URL button must be hidden");
+		assert.equal(findButton(spans, "Open"), null, "Open button must be hidden");
 	});
 });
 
@@ -825,6 +834,10 @@ test("sidebar card shows rate-limit errors without PR data", async () => {
 		assert.ok(frame.includes("GitHub rate limit reached"));
 		assert.ok(!frame.includes("#42"), "must not invent PR data");
 		assert.ok(!frame.includes("No active pull request"), "rate limit is not an empty result");
+		const spans = setup.captureSpans();
+		assert.ok(findButton(spans, "Refresh"), "Refresh button must be visible");
+		assert.equal(findButton(spans, "Copy URL"), null, "Copy URL button must be hidden");
+		assert.equal(findButton(spans, "Open"), null, "Open button must be hidden");
 	});
 });
 
@@ -834,6 +847,10 @@ test("sidebar card shows CLI-unavailable errors without PR data", async () => {
 		assert.ok(frame.includes("GitHub CLI unavailable"));
 		assert.ok(!frame.includes("#42"), "must not invent PR data");
 		assert.ok(!frame.includes("No active pull request"), "CLI failure is not an empty result");
+		const spans = setup.captureSpans();
+		assert.ok(findButton(spans, "Refresh"), "Refresh button must be visible");
+		assert.equal(findButton(spans, "Copy URL"), null, "Copy URL button must be hidden");
+		assert.equal(findButton(spans, "Open"), null, "Open button must be hidden");
 	});
 });
 
@@ -852,6 +869,12 @@ test("sidebar card keeps stale data and offers refresh after failures", async ()
 		assert.ok(frame.includes("#42"), "must retain the last successful PR");
 		assert.ok(frame.includes("PR refresh failed"), "must name the failure kind");
 		assert.ok(!frame.includes("No active pull request"), "stale failure is not an empty result");
+		const staleSpans = setup.captureSpans();
+		assert.ok(
+			findButton(staleSpans, "Copy URL"),
+			"Copy URL button must remain visible with stale data",
+		);
+		assert.ok(findButton(staleSpans, "Open"), "Open button must remain visible with stale data");
 	});
 });
 
@@ -1527,6 +1550,21 @@ test("sidebar card clears an active PR after merge or close and refresh cannot r
 			const cleared = await pollFor(setup, (text) => text.includes("No active pull request"));
 			assert.ok(cleared.includes("No active pull request"));
 			assert.ok(!cleared.includes("#42"), `must clear ${terminal} PR`);
+			const clearedSpans = setup.captureSpans();
+			assert.ok(
+				findButton(clearedSpans, "Refresh"),
+				"Refresh must remain available in the empty state",
+			);
+			assert.equal(
+				findButton(clearedSpans, "Copy URL"),
+				null,
+				`Copy URL button must be hidden after ${terminal} clears the PR`,
+			);
+			assert.equal(
+				findButton(clearedSpans, "Open"),
+				null,
+				`Open button must be hidden after ${terminal} clears the PR`,
+			);
 			const manual = findButton(setup.captureSpans(), "Refresh");
 			assert.ok(manual, "Refresh must remain available in the empty state");
 			await setup.mockMouse.click(manual.x, manual.y, 0);

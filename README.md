@@ -98,7 +98,8 @@ notes.
    actions as `PR: Open on GitHub`, `PR: Copy URL`, `PR: Preview unresolved comments`,
    `PR: Preview all comments`, and `PR: Refresh status`.
 
-If the branch has no open pull request, the card shows `No active pull request`.
+If the branch has no open pull request, the card shows `No active pull request`
+and only the `Refresh` action.
 A merged or closed pull request is cleared on the next successful refresh and is
 never shown as historical activity. A failed first lookup shows a short error, and
 a failed refresh keeps the last good data marked `STALE`.
