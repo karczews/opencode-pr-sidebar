@@ -1256,7 +1256,7 @@ export async function rerunFailedRuns(pr, directory, signal, execute = run) {
     if (!context) {
         return result;
     }
-    const repo = context.host === "github.com" ? context.path : `${context.host}/${context.path}`;
+    const repo = `${context.host}/${context.path}`;
     for (const runId of runIds) {
         if (signal.aborted) {
             break;

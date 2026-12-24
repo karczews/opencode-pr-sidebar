@@ -929,7 +929,7 @@ export default Plugin.define({
       const currentRunIds = rerunRunIdsOf(current);
       const sameRuns = currentRunIds.length === runIds.length && runIds.every(runId => currentRunIds.includes(runId));
       if (!sameRuns || checksStateSignature(current.statusCheckRollup) !== baselineSignature) {
-        return undefined;
+        return "changed";
       }
       return current;
     };
@@ -964,6 +964,10 @@ export default Plugin.define({
         runIds,
         baselineSignature
       });
+      if (current === "changed") {
+        toast("Checks changed; confirm Rerun again", "warning");
+        return;
+      }
       if (!current) {
         return;
       }

@@ -1057,7 +1057,12 @@ test("Rerun cancels when checks change while confirmation is open", async () => 
 		await pollFor(setup, (text) => text.includes("Changed while confirming"));
 		releaseConfirm();
 		await setup.flush();
-		await sleep(100);
+		await waitForCondition(() => harness.toasts.length > 0, "changed checks warning toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "Checks changed; confirm Rerun again",
+			variant: "warning",
+		});
 		assert.equal(
 			ghCalls(dir).filter((line) => line.includes("run rerun")).length,
 			0,
@@ -1119,8 +1124,8 @@ test("Rerun confirms, reruns distinct runs, toasts, and suppresses further click
 		assert.deepEqual(
 			ghCalls(dir).filter((line) => line.includes("run rerun")),
 			[
-				"gh-called run rerun 101 --failed --repo owner/repo",
-				"gh-called run rerun 202 --failed --repo owner/repo",
+				"gh-called run rerun 101 --failed --repo github.com/owner/repo",
+				"gh-called run rerun 202 --failed --repo github.com/owner/repo",
 			],
 		);
 		assert.deepEqual(harness.toasts.at(-1), {

@@ -2138,12 +2138,12 @@ test("rerunFailedRuns reruns each distinct failed run in order against the PR re
 	assert.deepEqual(calls, [
 		{
 			file: "gh",
-			args: ["run", "rerun", "101", "--failed", "--repo", "upstream/project"],
+			args: ["run", "rerun", "101", "--failed", "--repo", "github.com/upstream/project"],
 			cwd: "/fork-checkout",
 		},
 		{
 			file: "gh",
-			args: ["run", "rerun", "202", "--failed", "--repo", "upstream/project"],
+			args: ["run", "rerun", "202", "--failed", "--repo", "github.com/upstream/project"],
 			cwd: "/fork-checkout",
 		},
 	]);
