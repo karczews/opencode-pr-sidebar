@@ -1112,6 +1112,171 @@ export function checkLinkOf(check) {
     }
     return undefined;
 }
+export const RERUN_COOLDOWN_MS = 10_000;
+function prRepoContextOf(url) {
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+            return undefined;
+        }
+        const ref = splitPRUrl(url);
+        return { host: parsed.hostname.toLowerCase(), path: `${ref.owner}/${ref.repo}` };
+    }
+    catch {
+        return undefined;
+    }
+}
+function actionsRunIdOf(detailsUrl, host, repo) {
+    const value = detailsUrl;
+    if (!value) {
+        return undefined;
+    }
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: reject controls and whitespace in host-provided link targets.
+    if (/[\s\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(value)) {
+        return undefined;
+    }
+    let parsed;
+    try {
+        parsed = new URL(value);
+    }
+    catch {
+        return undefined;
+    }
+    if (parsed.protocol !== "https:" ||
+        parsed.username ||
+        parsed.password ||
+        parsed.hostname.toLowerCase() !== host) {
+        return undefined;
+    }
+    const match = /^\/([^/]+)\/([^/]+)\/actions\/runs\/(\d+)(?:\/|$)/.exec(parsed.pathname);
+    if (!match || `${match[1]}/${match[2]}`.toLowerCase() !== repo) {
+        return undefined;
+    }
+    const id = Number(match[3]);
+    return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+export function rerunRunIdsOf(pr) {
+    const context = prRepoContextOf(pr.url);
+    if (!context) {
+        return [];
+    }
+    const repo = context.path.toLowerCase();
+    const ids = [];
+    const seen = new Set();
+    for (const check of pr.statusCheckRollup) {
+        if (checkStatusOf(check) !== "failed" || check.__typename === "StatusContext") {
+            continue;
+        }
+        const id = actionsRunIdOf(check.detailsUrl, context.host, repo);
+        if (id === undefined || seen.has(id)) {
+            continue;
+        }
+        seen.add(id);
+        ids.push(id);
+    }
+    return ids;
+}
+function checkEntrySignature(check) {
+    return JSON.stringify([
+        check.__typename ?? "",
+        check.name ?? "",
+        check.context ?? "",
+        check.status ?? "",
+        check.conclusion ?? "",
+        check.state ?? "",
+        check.detailsUrl ?? "",
+        check.targetUrl ?? "",
+    ]);
+}
+export function checksStateSignature(rollup) {
+    return JSON.stringify(rollup.map(checkEntrySignature).sort());
+}
+export function checksSignaturesForRuns(pr, runIds) {
+    const result = {};
+    for (const runId of runIds) {
+        result[String(runId)] = "";
+    }
+    const context = prRepoContextOf(pr.url);
+    if (!context) {
+        return result;
+    }
+    const repo = context.path.toLowerCase();
+    const byRun = new Map();
+    for (const check of pr.statusCheckRollup) {
+        const id = actionsRunIdOf(check.detailsUrl, context.host, repo);
+        if (id === undefined) {
+            continue;
+        }
+        const entries = byRun.get(id) ?? [];
+        entries.push(checkEntrySignature(check));
+        byRun.set(id, entries);
+    }
+    for (const runId of runIds) {
+        const entries = byRun.get(runId);
+        if (entries) {
+            result[String(runId)] = JSON.stringify(entries.sort());
+        }
+    }
+    return result;
+}
+export function rerunActionState({ pr, prKey, guard, stale, now, cooldownMs = RERUN_COOLDOWN_MS, }) {
+    if (!pr || rerunRunIdsOf(pr).length === 0) {
+        return "hidden";
+    }
+    const activeGuard = guard && guard.prKey === prKey ? guard : undefined;
+    if (!activeGuard) {
+        return "enabled";
+    }
+    if (activeGuard.inFlight) {
+        return "disabled";
+    }
+    if (now - activeGuard.confirmedAt < cooldownMs) {
+        return "disabled";
+    }
+    if (stale) {
+        return "disabled";
+    }
+    const accepted = Object.keys(activeGuard.baselineByRun)
+        .map(Number)
+        .filter((runId) => Number.isSafeInteger(runId) && runId > 0);
+    const current = checksSignaturesForRuns(pr, accepted);
+    const stillUnchanged = accepted.some((runId) => current[String(runId)] === activeGuard.baselineByRun[String(runId)]);
+    if (stillUnchanged) {
+        return "disabled";
+    }
+    return "enabled";
+}
+export async function rerunFailedRuns(pr, directory, signal, execute = run) {
+    const result = { requested: [], failed: [] };
+    const runIds = rerunRunIdsOf(pr);
+    if (runIds.length === 0 || signal.aborted) {
+        return result;
+    }
+    const context = prRepoContextOf(pr.url);
+    if (!context) {
+        return result;
+    }
+    const repo = `${context.host}/${context.path}`;
+    for (const runId of runIds) {
+        if (signal.aborted) {
+            break;
+        }
+        try {
+            await execute("gh", ["run", "rerun", String(runId), "--failed", "--repo", repo], {
+                cwd: directory,
+                signal,
+            });
+            result.requested.push(runId);
+        }
+        catch (error) {
+            if (signal.aborted) {
+                break;
+            }
+            result.failed.push({ runId, error });
+        }
+    }
+    return result;
+}
 function isFailedCheckRun(check) {
     return checkStatusOf(check) === "failed" && check.__typename !== "StatusContext";
 }

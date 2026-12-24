@@ -16,6 +16,8 @@ import {
 	checkOutcomeOf,
 	checkStatusOf,
 	checksByStatus,
+	checksSignaturesForRuns,
+	checksStateSignature,
 	type CheckEntry,
 	copyToClipboard,
 	COMMENT_PAGE_SIZE,
@@ -41,6 +43,11 @@ import {
 	parseGitHubRemoteRepo,
 	parsePRList,
 	parsePRView,
+	RERUN_COOLDOWN_MS,
+	rerunActionState,
+	rerunFailedRuns,
+	type RerunGuard,
+	rerunRunIdsOf,
 	type RunOptions,
 	run,
 	type Snapshot,
@@ -1848,6 +1855,382 @@ test("checksLineOf summarizes the check counts", () => {
 		checksLineOf({ passed: 2, failed: 0, pending: 1, skipped: 3 }),
 		"Checks: 2 passed / 0 failed / 1 pending / 3 skipped",
 	);
+});
+
+test("rerunRunIdsOf finds distinct failed Actions runs for the PR repository only", () => {
+	const pr = {
+		url: "https://github.com/Owner/Repo/pull/42",
+		statusCheckRollup: [
+			{
+				__typename: "CheckRun",
+				name: "lint",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://github.com/owner/repo/actions/runs/101/job/201",
+			},
+			{
+				__typename: "CheckRun",
+				name: "test",
+				status: "COMPLETED",
+				conclusion: "TIMED_OUT",
+				detailsUrl: "https://github.com/owner/repo/actions/runs/101/job/202?pr=42",
+			},
+			{
+				__typename: "CheckRun",
+				name: "build",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://github.com/owner/repo/actions/runs/202",
+			},
+			{
+				__typename: "CheckRun",
+				name: "passed",
+				status: "COMPLETED",
+				conclusion: "SUCCESS",
+				detailsUrl: "https://github.com/owner/repo/actions/runs/303/job/1",
+			},
+			{
+				__typename: "StatusContext",
+				context: "external",
+				state: "FAILURE",
+				targetUrl: "https://github.com/owner/repo/actions/runs/404/job/1",
+			},
+			{
+				__typename: "CheckRun",
+				name: "external check",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://checks.example.com/owner/repo/actions/runs/505/job/1",
+			},
+			{
+				__typename: "CheckRun",
+				name: "other repo",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://github.com/other/repo/actions/runs/606/job/1",
+			},
+			{
+				__typename: "CheckRun",
+				name: "insecure",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "http://github.com/owner/repo/actions/runs/707/job/1",
+			},
+			{
+				__typename: "CheckRun",
+				name: "non-action url",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://github.com/owner/repo/runs/808",
+			},
+			{
+				__typename: "CheckRun",
+				name: "leading whitespace",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: " https://github.com/owner/repo/actions/runs/909/job/1",
+			},
+			{
+				__typename: "CheckRun",
+				name: "trailing whitespace",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://github.com/owner/repo/actions/runs/910/job/1 ",
+			},
+		],
+	} as unknown as Parameters<typeof rerunRunIdsOf>[0];
+	assert.deepEqual(rerunRunIdsOf(pr), [101, 202]);
+	assert.deepEqual(
+		rerunRunIdsOf({ ...pr, statusCheckRollup: [] }),
+		[],
+		"no failed checks means no rerun targets",
+	);
+	assert.deepEqual(
+		rerunRunIdsOf({
+			url: "https://github.com/owner/repo/pull/42",
+			statusCheckRollup: [
+				{
+					__typename: "CheckRun",
+					status: "COMPLETED",
+					conclusion: "FAILURE",
+					detailsUrl: "not a url",
+				},
+			],
+		} as unknown as Parameters<typeof rerunRunIdsOf>[0]),
+		[],
+	);
+});
+
+test("checksStateSignature changes only when check state changes", () => {
+	const failed = {
+		__typename: "CheckRun",
+		name: "lint",
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/101/job/201",
+	} satisfies CheckEntry;
+	const other = {
+		__typename: "CheckRun",
+		name: "build",
+		status: "COMPLETED",
+		conclusion: "SUCCESS",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/202/job/301",
+	} satisfies CheckEntry;
+	const renamed = {
+		...failed,
+		detailsUrl: "https://github.com/owner/repo/actions/runs/102/job/201",
+	};
+	const pending = { ...failed, status: "IN_PROGRESS", conclusion: null };
+	assert.equal(checksStateSignature([failed]), checksStateSignature([{ ...failed }]));
+	assert.equal(
+		checksStateSignature([failed, other]),
+		checksStateSignature([other, failed]),
+		"rollup order must not change the signature",
+	);
+	assert.notEqual(checksStateSignature([failed]), checksStateSignature([renamed]));
+	assert.notEqual(checksStateSignature([failed]), checksStateSignature([pending]));
+	assert.notEqual(checksStateSignature([failed]), checksStateSignature([]));
+});
+
+test("rerunActionState hides without targets and suppresses until cooldown plus fresh change", () => {
+	const failed = {
+		__typename: "CheckRun",
+		name: "lint",
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/101/job/201",
+	};
+	const unrelated = {
+		__typename: "CheckRun",
+		name: "other",
+		status: "COMPLETED",
+		conclusion: "FAILURE",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/202/job/301",
+	};
+	const pr = {
+		url: "https://github.com/owner/repo/pull/42",
+		statusCheckRollup: [failed, unrelated],
+	} as unknown as Parameters<typeof rerunRunIdsOf>[0];
+	const prKey = "dir\0https://github.com/owner/repo/pull/42";
+	const guard: RerunGuard = {
+		prKey,
+		confirmedAt: 1000,
+		baselineByRun: checksSignaturesForRuns(pr, [101]),
+		inFlight: false,
+	};
+	const state = (patch: Record<string, unknown> = {}) =>
+		rerunActionState({
+			pr,
+			prKey,
+			guard,
+			stale: false,
+			now: 1000 + RERUN_COOLDOWN_MS,
+			...patch,
+		});
+
+	assert.equal(rerunActionState({ pr: null, prKey: "", stale: false, now: 0 }), "hidden");
+	assert.equal(
+		rerunActionState({
+			pr: { ...pr, statusCheckRollup: [{ __typename: "StatusContext", state: "FAILURE" }] },
+			prKey,
+			stale: false,
+			now: 0,
+		} as Parameters<typeof rerunActionState>[0]),
+		"hidden",
+	);
+	assert.equal(state({ guard: undefined }), "enabled");
+	assert.equal(state({ guard: { ...guard, inFlight: true }, now: 20_000 }), "disabled");
+	assert.equal(state({ now: 1000 + RERUN_COOLDOWN_MS - 1 }), "disabled");
+	assert.equal(state({ now: 1000 + RERUN_COOLDOWN_MS, stale: true }), "disabled");
+	assert.equal(state({ now: 1000 + RERUN_COOLDOWN_MS }), "disabled");
+	assert.equal(
+		state({
+			pr: {
+				...pr,
+				statusCheckRollup: [
+					failed,
+					{
+						...unrelated,
+						status: "IN_PROGRESS",
+						conclusion: null,
+						detailsUrl: `${unrelated.detailsUrl}?`,
+					},
+				],
+			},
+		}),
+		"disabled",
+		"an unrelated check changing must not resolve suppression for the accepted run",
+	);
+	assert.equal(
+		state({ pr: { ...pr, statusCheckRollup: [unrelated, failed] } }),
+		"disabled",
+		"reordered rollup must remain suppressed",
+	);
+	const changed = [
+		{
+			__typename: "CheckRun",
+			name: "lint",
+			status: "IN_PROGRESS",
+			conclusion: null,
+			detailsUrl: "https://github.com/owner/repo/actions/runs/102/job/301",
+		},
+	];
+	assert.equal(state({ pr: { ...pr, statusCheckRollup: changed } }), "hidden");
+	assert.equal(
+		state({
+			pr: {
+				...pr,
+				statusCheckRollup: [
+					{
+						__typename: "CheckRun",
+						name: "lint",
+						status: "COMPLETED",
+						conclusion: "FAILURE",
+						detailsUrl: "https://github.com/owner/repo/actions/runs/102/job/301",
+					},
+				],
+			},
+		}),
+		"enabled",
+	);
+	assert.equal(state({ prKey: "other-pr", now: 1000 + RERUN_COOLDOWN_MS }), "enabled");
+});
+
+const rerunPR = {
+	url: "https://github.com/upstream/project/pull/42",
+	statusCheckRollup: [
+		{
+			__typename: "CheckRun",
+			name: "lint",
+			status: "COMPLETED",
+			conclusion: "FAILURE",
+			detailsUrl: "https://github.com/upstream/project/actions/runs/101/job/201",
+		},
+		{
+			__typename: "CheckRun",
+			name: "test",
+			status: "COMPLETED",
+			conclusion: "FAILURE",
+			detailsUrl: "https://github.com/upstream/project/actions/runs/101/job/202",
+		},
+		{
+			__typename: "CheckRun",
+			name: "build",
+			status: "COMPLETED",
+			conclusion: "TIMED_OUT",
+			detailsUrl: "https://github.com/upstream/project/actions/runs/202/job/301",
+		},
+	],
+} as unknown as Parameters<typeof rerunFailedRuns>[0];
+
+test("rerunFailedRuns reruns each distinct failed run in order against the PR repository", async () => {
+	const calls: Array<{ file: string; args: string[]; cwd: string }> = [];
+	const result = await rerunFailedRuns(
+		rerunPR,
+		"/fork-checkout",
+		new AbortController().signal,
+		(async (file: string, args: string[], options: RunOptions) => {
+			calls.push({ file, args, cwd: options.cwd });
+			return "";
+		}) as Execute,
+	);
+	assert.deepEqual(result, { requested: [101, 202], failed: [] });
+	assert.deepEqual(calls, [
+		{
+			file: "gh",
+			args: ["run", "rerun", "101", "--failed", "--repo", "github.com/upstream/project"],
+			cwd: "/fork-checkout",
+		},
+		{
+			file: "gh",
+			args: ["run", "rerun", "202", "--failed", "--repo", "github.com/upstream/project"],
+			cwd: "/fork-checkout",
+		},
+	]);
+});
+
+test("rerunFailedRuns qualifies non-default GitHub hosts", async () => {
+	const enterprisePR = {
+		url: "https://ghe.example.com/upstream/project/pull/42",
+		statusCheckRollup: [
+			{
+				__typename: "CheckRun",
+				name: "lint",
+				status: "COMPLETED",
+				conclusion: "FAILURE",
+				detailsUrl: "https://ghe.example.com/upstream/project/actions/runs/303/job/401",
+			},
+		],
+	} as unknown as Parameters<typeof rerunFailedRuns>[0];
+	const calls: Array<{ args: string[] }> = [];
+	const result = await rerunFailedRuns(enterprisePR, "/repo", new AbortController().signal, (async (
+		_file: string,
+		args: string[],
+	) => {
+		calls.push({ args });
+		return "";
+	}) as Execute);
+	assert.deepEqual(result, { requested: [303], failed: [] });
+	assert.deepEqual(calls, [
+		{
+			args: ["run", "rerun", "303", "--failed", "--repo", "ghe.example.com/upstream/project"],
+		},
+	]);
+});
+
+test("rerunFailedRuns reports partial and complete failures while continuing", async () => {
+	const partialError = new Error("run 101 failed");
+	const partial = await rerunFailedRuns(rerunPR, "/repo", new AbortController().signal, (async (
+		_file: string,
+		args: string[],
+	) => {
+		if (args[2] === "101") {
+			throw partialError;
+		}
+		return "";
+	}) as Execute);
+	assert.deepEqual(partial, {
+		requested: [202],
+		failed: [{ runId: 101, error: partialError }],
+	});
+
+	const firstError = new Error("one down");
+	const secondError = new Error("two down");
+	const calls: number[] = [];
+	const complete = await rerunFailedRuns(rerunPR, "/repo", new AbortController().signal, (async (
+		_file: string,
+		args: string[],
+	) => {
+		calls.push(Number(args[2]));
+		throw args[2] === "101" ? firstError : secondError;
+	}) as Execute);
+	assert.deepEqual(calls, [101, 202], "must attempt every run after a failure");
+	assert.deepEqual(complete, {
+		requested: [],
+		failed: [
+			{ runId: 101, error: firstError },
+			{ runId: 202, error: secondError },
+		],
+	});
+});
+
+test("rerunFailedRuns stops on abort without counting aborted calls as failures", async () => {
+	let calls = 0;
+	const before = await rerunFailedRuns(rerunPR, "/repo", AbortSignal.abort(), (async () => {
+		calls++;
+		return "";
+	}) as Execute);
+	assert.deepEqual(before, { requested: [], failed: [] });
+	assert.equal(calls, 0);
+
+	const controller = new AbortController();
+	const during = await rerunFailedRuns(rerunPR, "/repo", controller.signal, (async () => {
+		calls++;
+		controller.abort();
+		throw new Error("aborted");
+	}) as Execute);
+	assert.deepEqual(during, { requested: [], failed: [] });
+	assert.equal(calls, 1, "must not continue after an aborted call");
 });
 
 test("summarize composes the card lines", () => {
