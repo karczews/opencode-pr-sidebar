@@ -10,7 +10,7 @@ When checks fail, the sidebar helps diagnose the failure but still requires leav
 - Show `Rerun` only when the displayed pull request has failed GitHub Actions checks whose workflow runs can be identified. Failed checks that cannot be rerun through GitHub Actions do not make the button appear.
 - Ask for explicit yes/no confirmation before rerunning; cancelling makes no API call and does not suppress the button.
 - On confirmation, rerun failed jobs for every distinct failed workflow run on the pull request and report success, partial failure, or failure in a toast.
-- Disable the button while the request runs, then keep it suppressed for at least 10 seconds and until a successful poll returns a changed checks snapshot for that pull request. It disappears when no failures remain and becomes available again only when fresh state contains new rerunnable failures.
+- Disable the button while the request runs, then keep it suppressed for at least 10 seconds and until a successful refresh (automatic or command-palette) returns a changed checks snapshot for that pull request; if every rerun fails, clear suppression so the user can retry. It disappears when no failures remain and becomes available again only when fresh state contains new rerunnable failures.
 - Update the README walkthrough to describe Rerun and the retained command-palette manual refresh.
 
 ## Capabilities

@@ -7,8 +7,9 @@ Current-branch GitHub pull request card for the OpenCode TUI sidebar.
 
 It shows the open or draft pull request for the working directory's current branch:
 lifecycle, review, checks, merge readiness, and activity at a glance. Historical
-merged or closed pull requests are never shown. The card is read-only, uses your
-authenticated GitHub CLI, and makes no model calls. The full behavior contract lives
+merged or closed pull requests are never shown. Automatic polling is read-only, uses
+your authenticated GitHub CLI, and makes no model calls; only the explicitly confirmed
+`Rerun` action can change GitHub Actions state. The full behavior contract lives
 in [`openspec/specs/pr-sidebar/spec.md`](openspec/specs/pr-sidebar/spec.md).
 
 ![Pull request card demo](docs/assets/card.gif)
@@ -94,9 +95,11 @@ notes.
    manually.
 5. Use `Copy URL` to put the full URL on the clipboard.
 6. When failed GitHub Actions checks can be rerun, use `Rerun` to rerun their failed
-   jobs after confirming. The button is disabled while runs are requested and stays
-   suppressed for at least 10 seconds and until a fresh checks state arrives; cancel
-   makes no changes. Otherwise the card keeps itself current automatically.
+   jobs after confirming. The button is disabled while runs are requested; successful
+   or partial requests stay suppressed for at least 10 seconds and until a successful
+   refresh returns a changed checks state for the accepted runs. A completely failed
+   request can be retried immediately, and cancel makes no changes. Otherwise the
+   card keeps itself current automatically.
 7. Click the header to collapse or expand the card. `ctrl+p` exposes the same
    actions as `PR: Open on GitHub`, `PR: Copy URL`, `PR: Preview unresolved comments`,
    `PR: Preview all comments`, and `PR: Refresh status`. Use `PR: Refresh status`

@@ -33,6 +33,7 @@ import {
 	checkStatusOf,
 	checksByStatus,
 	checksLineOf,
+	checksSignaturesForRuns,
 	checksStateSignature,
 	clean,
 	commentPreviewMarkdown,
@@ -560,9 +561,9 @@ export default Plugin.define({
 			loading: false,
 		});
 		const [expanded, setExpanded] = createSignal(true);
-		const [rerunGuard, setRerunGuard] = createSignal<RerunGuard | undefined>();
+		const [rerunGuards, setRerunGuards] = createSignal<Record<string, RerunGuard>>({});
 		const [rerunClock, setRerunClock] = createSignal(0);
-		let rerunTimer: ReturnType<typeof setTimeout> | undefined;
+		const rerunTimers = new Map<string, ReturnType<typeof setTimeout>>();
 		let monitor: Monitor | undefined;
 		const lifecycle = new AbortController();
 
@@ -617,35 +618,66 @@ export default Plugin.define({
 		}
 
 		const rerunKeyOf = (value: Pick<PullRequest, "url">) => `${directory()}\0${value.url}`;
-		const clearRerunTimer = () => {
-			if (rerunTimer !== undefined) {
-				clearTimeout(rerunTimer);
-				rerunTimer = undefined;
+		const clearRerunTimer = (prKey: string) => {
+			const timer = rerunTimers.get(prKey);
+			if (timer !== undefined) {
+				clearTimeout(timer);
+				rerunTimers.delete(prKey);
 			}
 		};
-		const armRerunTimer = () => {
-			clearRerunTimer();
-			rerunTimer = setTimeout(() => {
-				rerunTimer = undefined;
+		const clearAllRerunTimers = () => {
+			for (const timer of rerunTimers.values()) {
+				clearTimeout(timer);
+			}
+			rerunTimers.clear();
+		};
+		const armRerunTimer = (prKey: string) => {
+			clearRerunTimer(prKey);
+			const timer = setTimeout(() => {
+				if (rerunTimers.get(prKey) === timer) {
+					rerunTimers.delete(prKey);
+				}
 				setRerunClock((value) => value + 1);
 			}, RERUN_COOLDOWN_MS);
-			rerunTimer.unref?.();
+			timer.unref?.();
+			rerunTimers.set(prKey, timer);
 		};
 		function rerunAction() {
 			rerunClock();
 			const value = pr();
+			const key = value ? rerunKeyOf(value) : "";
 			return rerunActionState({
 				pr: value,
-				prKey: value ? rerunKeyOf(value) : "",
-				guard: rerunGuard(),
+				prKey: key,
+				guard: key ? rerunGuards()[key] : undefined,
 				stale: state().error !== "",
 				now: Date.now(),
 			});
 		}
 
+		const activeRerunGuard = (guard: RerunGuard) => rerunGuards()[guard.prKey] === guard;
+		const putRerunGuard = (guard: RerunGuard) => {
+			setRerunGuards((guards) => ({ ...guards, [guard.prKey]: guard }));
+		};
+		const updateRerunGuard = (guard: RerunGuard, next: RerunGuard) => {
+			if (!activeRerunGuard(guard)) {
+				return;
+			}
+			setRerunGuards((guards) => ({ ...guards, [guard.prKey]: next }));
+		};
 		const releaseRerunGuard = (guard: RerunGuard) => {
-			setRerunGuard((existing) => (existing === guard ? undefined : existing));
-			clearRerunTimer();
+			if (!activeRerunGuard(guard)) {
+				return;
+			}
+			clearRerunTimer(guard.prKey);
+			setRerunGuards((guards) => {
+				if (guards[guard.prKey] !== guard) {
+					return guards;
+				}
+				const next = { ...guards };
+				delete next[guard.prKey];
+				return next;
+			});
 		};
 		const reportRerunResult = (result: RerunResult, guard: RerunGuard) => {
 			if (result.requested.length === 0) {
@@ -666,32 +698,31 @@ export default Plugin.define({
 					"success",
 				);
 			}
-			setRerunGuard((existing) =>
-				existing === guard ? { ...existing, inFlight: false } : existing,
-			);
+			const accepted: Record<string, string> = {};
+			for (const runId of result.requested) {
+				const key = String(runId);
+				accepted[key] = guard.baselineByRun[key] ?? "";
+			}
+			updateRerunGuard(guard, { ...guard, baselineByRun: accepted, inFlight: false });
 			monitor?.tick(true);
 		};
 		async function startRerun(
 			value: PullRequest,
 			targetDirectory: string,
 			targetKey: string,
-			baselineSignature: string,
+			baselineByRun: Record<string, string>,
 		) {
 			const guard: RerunGuard = {
 				prKey: targetKey,
 				confirmedAt: Date.now(),
-				baselineSignature,
+				baselineByRun,
 				inFlight: true,
 			};
-			setRerunGuard(guard);
-			armRerunTimer();
+			putRerunGuard(guard);
+			armRerunTimer(targetKey);
 			try {
 				const result = await rerunFailedRuns(value, targetDirectory, lifecycle.signal);
 				if (lifecycle.signal.aborted) {
-					return;
-				}
-				const active = pr();
-				if (!active || rerunKeyOf(active) !== targetKey) {
 					return;
 				}
 				reportRerunResult(result, guard);
@@ -703,6 +734,36 @@ export default Plugin.define({
 				releaseRerunGuard(guard);
 			}
 		}
+		const currentRerunTarget = ({
+			current,
+			targetKey,
+			targetDirectory,
+			runIds,
+			baselineSignature,
+		}: {
+			current: PullRequest | null;
+			targetKey: string;
+			targetDirectory: string;
+			runIds: number[];
+			baselineSignature: string;
+		}): PullRequest | undefined => {
+			if (
+				!current ||
+				rerunKeyOf(current) !== targetKey ||
+				directory() !== targetDirectory ||
+				rerunAction() !== "enabled"
+			) {
+				return undefined;
+			}
+			const currentRunIds = rerunRunIdsOf(current);
+			const sameRuns =
+				currentRunIds.length === runIds.length &&
+				runIds.every((runId) => currentRunIds.includes(runId));
+			if (!sameRuns || checksStateSignature(current.statusCheckRollup) !== baselineSignature) {
+				return undefined;
+			}
+			return current;
+		};
 		async function rerun() {
 			const value = pr();
 			if (!value || rerunAction() !== "enabled") {
@@ -715,6 +776,7 @@ export default Plugin.define({
 			const targetDirectory = directory();
 			const targetKey = rerunKeyOf(value);
 			const baselineSignature = checksStateSignature(value.statusCheckRollup);
+			const baselineByRun = checksSignaturesForRuns(value, runIds);
 			const confirmed = await context.ui.dialog.confirm({
 				title: "Rerun failed checks",
 				message: `Rerun failed jobs for ${runIds.length} ${runIds.length === 1 ? "failed workflow run" : "failed workflow runs"} on PR #${value.number}?`,
@@ -723,16 +785,17 @@ export default Plugin.define({
 			if (confirmed !== true || lifecycle.signal.aborted) {
 				return;
 			}
-			const current = pr();
-			if (
-				!current ||
-				rerunKeyOf(current) !== targetKey ||
-				directory() !== targetDirectory ||
-				rerunAction() !== "enabled"
-			) {
+			const current = currentRerunTarget({
+				current: pr(),
+				targetKey,
+				targetDirectory,
+				runIds,
+				baselineSignature,
+			});
+			if (!current) {
 				return;
 			}
-			await startRerun(value, targetDirectory, targetKey, baselineSignature);
+			await startRerun(current, targetDirectory, targetKey, baselineByRun);
 		}
 
 		function openCommentPreview(mode: PreviewMode) {
@@ -800,16 +863,6 @@ export default Plugin.define({
 		}
 
 		function Card() {
-			let activeRerunKey = "";
-			createEffect(() => {
-				const value = pr();
-				const key = value ? rerunKeyOf(value) : "";
-				if (key !== activeRerunKey) {
-					activeRerunKey = key;
-					clearRerunTimer();
-					setRerunGuard(undefined);
-				}
-			});
 			onMount(() => {
 				monitor = createMonitor({ directory, publish: setState });
 				monitor.tick();
@@ -821,7 +874,7 @@ export default Plugin.define({
 				onCleanup(() => clearInterval(timer));
 			});
 			onCleanup(() => {
-				clearRerunTimer();
+				clearAllRerunTimers();
 				monitor?.stop();
 				monitor = undefined;
 			});

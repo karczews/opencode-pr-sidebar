@@ -430,6 +430,8 @@ async function setupPlugin(directory, toasts = []) {
 		events: [],
 	};
 	let confirmResult = true;
+	let holdConfirm = false;
+	let releaseConfirm;
 	let selectionClears = 0;
 	const context = {
 		options: {},
@@ -483,6 +485,12 @@ async function setupPlugin(directory, toasts = []) {
 				alert: async () => {},
 				confirm: async (options) => {
 					dialog.confirms.push(options);
+					if (holdConfirm) {
+						holdConfirm = false;
+						await new Promise((resolve) => {
+							releaseConfirm = resolve;
+						});
+					}
 					return confirmResult;
 				},
 				prompt: async () => undefined,
@@ -502,6 +510,13 @@ async function setupPlugin(directory, toasts = []) {
 		toasts,
 		setConfirmResult(value) {
 			confirmResult = value;
+		},
+		deferNextConfirm() {
+			holdConfirm = true;
+			return () => {
+				releaseConfirm?.();
+				releaseConfirm = undefined;
+			};
 		},
 		get selectionClears() {
 			return selectionClears;
@@ -1010,6 +1025,77 @@ test("Rerun confirmation can be cancelled without rerunning or suppressing", asy
 		assert.equal(harness.toasts.length, 0, "cancel must not toast");
 		await clickButton(setup, "Rerun");
 		assert.equal(harness.dialog.confirms.length, 2, "Rerun must remain available after cancel");
+	});
+});
+
+test("Rerun cancels when checks change while confirmation is open", async () => {
+	await runCase({}, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const releaseConfirm = harness.deferNextConfirm();
+		await clickButton(setup, "Rerun");
+		await waitForCondition(() => harness.dialog.confirms.length === 1, "confirmation opened");
+		writeFileSync(
+			join(dir, "pr.json"),
+			JSON.stringify([
+				{
+					...PR_VIEW,
+					title: "Changed while confirming",
+					statusCheckRollup: [
+						{
+							__typename: "CheckRun",
+							name: "lint",
+							status: "COMPLETED",
+							conclusion: "FAILURE",
+							detailsUrl: "https://github.com/owner/repo/actions/runs/202/job/301",
+						},
+					],
+				},
+			]),
+		);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("Changed while confirming"));
+		releaseConfirm();
+		await setup.flush();
+		await sleep(100);
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("run rerun")).length,
+			0,
+			"changed checks must cancel the confirmed rerun",
+		);
+		await clickButton(setup, "Rerun");
+		assert.equal(
+			harness.dialog.confirms.length,
+			2,
+			"the fresh state must be rerunnable after the cancelled confirmation",
+		);
+	});
+});
+
+test("Rerun suppression stays with each PR across branch switches", async () => {
+	await runCase({}, async (setup, { dir, repoDir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		await clickButton(setup, "Rerun");
+		await waitForCondition(() => harness.toasts.length > 0, "rerun success toast");
+
+		execFileSync("git", ["-C", repoDir, "checkout", "-q", "-b", "other"]);
+		writeFileSync(join(dir, "pr.json"), "[]");
+		const branchEvent = harness.events.find((event) => event.type === "vcs.branch.updated");
+		assert.ok(branchEvent, "branch update event must be registered");
+		branchEvent.handler();
+		await pollFor(setup, (text) => text.includes("No active pull request"));
+
+		execFileSync("git", ["-C", repoDir, "checkout", "-q", "feature"]);
+		writeFileSync(join(dir, "pr.json"), JSON.stringify([PR_VIEW]));
+		branchEvent.handler();
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		await clickButton(setup, "Rerun");
+		assert.equal(
+			harness.dialog.confirms.length,
+			1,
+			"switching away and back must preserve the PR's rerun guard",
+		);
 	});
 });
 

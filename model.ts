@@ -1450,7 +1450,7 @@ export const RERUN_COOLDOWN_MS = 10_000;
 export type RerunGuard = {
 	prKey: string;
 	confirmedAt: number;
-	baselineSignature: string;
+	baselineByRun: Record<string, string>;
 	inFlight: boolean;
 };
 
@@ -1461,12 +1461,30 @@ export type RerunResult = {
 	failed: Array<{ runId: number; error: unknown }>;
 };
 
+type PRRepoContext = {
+	host: string;
+	path: string;
+};
+
+function prRepoContextOf(url: string): PRRepoContext | undefined {
+	try {
+		const parsed = new URL(url);
+		if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
+			return undefined;
+		}
+		const ref = splitPRUrl(url);
+		return { host: parsed.hostname.toLowerCase(), path: `${ref.owner}/${ref.repo}` };
+	} catch {
+		return undefined;
+	}
+}
+
 function actionsRunIdOf(
 	detailsUrl: string | undefined,
 	host: string,
 	repo: string,
 ): number | undefined {
-	const value = detailsUrl?.trim();
+	const value = detailsUrl;
 	if (!value) {
 		return undefined;
 	}
@@ -1497,26 +1515,18 @@ function actionsRunIdOf(
 }
 
 export function rerunRunIdsOf(pr: Pick<PullRequest, "url" | "statusCheckRollup">): number[] {
-	let ref: PRRef;
-	let host: string;
-	try {
-		const parsed = new URL(pr.url);
-		if (parsed.protocol !== "https:" || parsed.username || parsed.password) {
-			return [];
-		}
-		ref = splitPRUrl(pr.url);
-		host = parsed.hostname.toLowerCase();
-	} catch {
+	const context = prRepoContextOf(pr.url);
+	if (!context) {
 		return [];
 	}
-	const repo = `${ref.owner}/${ref.repo}`.toLowerCase();
+	const repo = context.path.toLowerCase();
 	const ids: number[] = [];
 	const seen = new Set<number>();
 	for (const check of pr.statusCheckRollup) {
 		if (checkStatusOf(check) !== "failed" || check.__typename === "StatusContext") {
 			continue;
 		}
-		const id = actionsRunIdOf(check.detailsUrl, host, repo);
+		const id = actionsRunIdOf(check.detailsUrl, context.host, repo);
 		if (id === undefined || seen.has(id)) {
 			continue;
 		}
@@ -1526,19 +1536,53 @@ export function rerunRunIdsOf(pr: Pick<PullRequest, "url" | "statusCheckRollup">
 	return ids;
 }
 
+function checkEntrySignature(check: CheckEntry): string {
+	return JSON.stringify([
+		check.__typename ?? "",
+		check.name ?? "",
+		check.context ?? "",
+		check.status ?? "",
+		check.conclusion ?? "",
+		check.state ?? "",
+		check.detailsUrl ?? "",
+		check.targetUrl ?? "",
+	]);
+}
+
 export function checksStateSignature(rollup: CheckEntry[]): string {
-	return JSON.stringify(
-		rollup.map((check) => [
-			check.__typename ?? "",
-			check.name ?? "",
-			check.context ?? "",
-			check.status ?? "",
-			check.conclusion ?? "",
-			check.state ?? "",
-			check.detailsUrl ?? "",
-			check.targetUrl ?? "",
-		]),
-	);
+	return JSON.stringify(rollup.map(checkEntrySignature).sort());
+}
+
+export function checksSignaturesForRuns(
+	pr: Pick<PullRequest, "url" | "statusCheckRollup">,
+	runIds: number[],
+): Record<string, string> {
+	const result: Record<string, string> = {};
+	for (const runId of runIds) {
+		result[String(runId)] = "";
+	}
+	const context = prRepoContextOf(pr.url);
+	if (!context) {
+		return result;
+	}
+	const repo = context.path.toLowerCase();
+	const byRun = new Map<number, string[]>();
+	for (const check of pr.statusCheckRollup) {
+		const id = actionsRunIdOf(check.detailsUrl, context.host, repo);
+		if (id === undefined) {
+			continue;
+		}
+		const entries = byRun.get(id) ?? [];
+		entries.push(checkEntrySignature(check));
+		byRun.set(id, entries);
+	}
+	for (const runId of runIds) {
+		const entries = byRun.get(runId);
+		if (entries) {
+			result[String(runId)] = JSON.stringify(entries.sort());
+		}
+	}
+	return result;
 }
 
 export function rerunActionState({
@@ -1572,7 +1616,14 @@ export function rerunActionState({
 	if (stale) {
 		return "disabled";
 	}
-	if (checksStateSignature(pr.statusCheckRollup) === activeGuard.baselineSignature) {
+	const accepted = Object.keys(activeGuard.baselineByRun)
+		.map(Number)
+		.filter((runId) => Number.isSafeInteger(runId) && runId > 0);
+	const current = checksSignaturesForRuns(pr, accepted);
+	const stillUnchanged = accepted.some(
+		(runId) => current[String(runId)] === activeGuard.baselineByRun[String(runId)],
+	);
+	if (stillUnchanged) {
 		return "disabled";
 	}
 	return "enabled";
@@ -1589,13 +1640,11 @@ export async function rerunFailedRuns(
 	if (runIds.length === 0 || signal.aborted) {
 		return result;
 	}
-	let ref: PRRef;
-	try {
-		ref = splitPRUrl(pr.url);
-	} catch {
+	const context = prRepoContextOf(pr.url);
+	if (!context) {
 		return result;
 	}
-	const repo = `${ref.owner}/${ref.repo}`;
+	const repo = context.host === "github.com" ? context.path : `${context.host}/${context.path}`;
 	for (const runId of runIds) {
 		if (signal.aborted) {
 			break;
