@@ -33,6 +33,8 @@ import {
 	checkStatusOf,
 	checksByStatus,
 	checksLineOf,
+	checksSignaturesForRuns,
+	checksStateSignature,
 	clean,
 	commentPreviewMarkdown,
 	copyToClipboard,
@@ -42,6 +44,12 @@ import {
 	openBrowser,
 	type PreviewMode,
 	type PullRequest,
+	RERUN_COOLDOWN_MS,
+	rerunActionState,
+	rerunFailedRuns,
+	type RerunGuard,
+	type RerunResult,
+	rerunRunIdsOf,
 	type Snapshot,
 	summarize,
 	type Tone,
@@ -553,6 +561,9 @@ export default Plugin.define({
 			loading: false,
 		});
 		const [expanded, setExpanded] = createSignal(true);
+		const [rerunGuards, setRerunGuards] = createSignal<Record<string, RerunGuard>>({});
+		const [rerunClock, setRerunClock] = createSignal(0);
+		const rerunTimers = new Map<string, ReturnType<typeof setTimeout>>();
 		let monitor: Monitor | undefined;
 		const lifecycle = new AbortController();
 
@@ -604,6 +615,191 @@ export default Plugin.define({
 			if (!lifecycle.signal.aborted) {
 				toast(ok ? "PR URL copied" : "Could not copy PR URL", ok ? "success" : "error");
 			}
+		}
+
+		const rerunKeyOf = (value: Pick<PullRequest, "url">) => `${directory()}\0${value.url}`;
+		const clearRerunTimer = (prKey: string) => {
+			const timer = rerunTimers.get(prKey);
+			if (timer !== undefined) {
+				clearTimeout(timer);
+				rerunTimers.delete(prKey);
+			}
+		};
+		const clearAllRerunTimers = () => {
+			for (const timer of rerunTimers.values()) {
+				clearTimeout(timer);
+			}
+			rerunTimers.clear();
+		};
+		const armRerunTimer = (prKey: string) => {
+			clearRerunTimer(prKey);
+			const timer = setTimeout(() => {
+				if (rerunTimers.get(prKey) === timer) {
+					rerunTimers.delete(prKey);
+				}
+				setRerunClock((value) => value + 1);
+			}, RERUN_COOLDOWN_MS);
+			timer.unref?.();
+			rerunTimers.set(prKey, timer);
+		};
+		function rerunAction() {
+			rerunClock();
+			const value = pr();
+			const key = value ? rerunKeyOf(value) : "";
+			return rerunActionState({
+				pr: value,
+				prKey: key,
+				guard: key ? rerunGuards()[key] : undefined,
+				stale: state().error !== "",
+				now: Date.now(),
+			});
+		}
+
+		const activeRerunGuard = (guard: RerunGuard) => rerunGuards()[guard.prKey] === guard;
+		const putRerunGuard = (guard: RerunGuard) => {
+			setRerunGuards((guards) => ({ ...guards, [guard.prKey]: guard }));
+		};
+		const updateRerunGuard = (guard: RerunGuard, next: RerunGuard) => {
+			if (!activeRerunGuard(guard)) {
+				return;
+			}
+			setRerunGuards((guards) => ({ ...guards, [guard.prKey]: next }));
+		};
+		const releaseRerunGuard = (guard: RerunGuard) => {
+			if (!activeRerunGuard(guard)) {
+				return;
+			}
+			clearRerunTimer(guard.prKey);
+			setRerunGuards((guards) => {
+				if (guards[guard.prKey] !== guard) {
+					return guards;
+				}
+				const next = { ...guards };
+				delete next[guard.prKey];
+				return next;
+			});
+		};
+		const reportRerunResult = (result: RerunResult, guard: RerunGuard) => {
+			if (result.requested.length === 0) {
+				if (result.failed.length > 0) {
+					toast("Could not rerun failed checks", "error");
+				}
+				releaseRerunGuard(guard);
+				return;
+			}
+			if (result.failed.length > 0) {
+				toast(
+					`Rerun requested for ${result.requested.length} of ${result.requested.length + result.failed.length} failed workflow runs`,
+					"warning",
+				);
+			} else {
+				toast(
+					`Rerun requested for ${result.requested.length} ${result.requested.length === 1 ? "failed workflow run" : "failed workflow runs"}`,
+					"success",
+				);
+			}
+			const accepted: Record<string, string> = {};
+			for (const runId of result.requested) {
+				const key = String(runId);
+				accepted[key] = guard.baselineByRun[key] ?? "";
+			}
+			updateRerunGuard(guard, { ...guard, baselineByRun: accepted, inFlight: false });
+			monitor?.tick(true);
+		};
+		async function startRerun(
+			value: PullRequest,
+			targetDirectory: string,
+			targetKey: string,
+			baselineByRun: Record<string, string>,
+		) {
+			const guard: RerunGuard = {
+				prKey: targetKey,
+				confirmedAt: Date.now(),
+				baselineByRun,
+				inFlight: true,
+			};
+			putRerunGuard(guard);
+			armRerunTimer(targetKey);
+			try {
+				const result = await rerunFailedRuns(value, targetDirectory, lifecycle.signal);
+				if (lifecycle.signal.aborted) {
+					return;
+				}
+				reportRerunResult(result, guard);
+			} catch {
+				if (lifecycle.signal.aborted) {
+					return;
+				}
+				toast("Could not rerun failed checks", "error");
+				releaseRerunGuard(guard);
+			}
+		}
+		const currentRerunTarget = ({
+			current,
+			targetKey,
+			targetDirectory,
+			runIds,
+			baselineSignature,
+		}: {
+			current: PullRequest | null;
+			targetKey: string;
+			targetDirectory: string;
+			runIds: number[];
+			baselineSignature: string;
+		}): PullRequest | "changed" | undefined => {
+			if (
+				!current ||
+				rerunKeyOf(current) !== targetKey ||
+				directory() !== targetDirectory ||
+				rerunAction() !== "enabled"
+			) {
+				return undefined;
+			}
+			const currentRunIds = rerunRunIdsOf(current);
+			const sameRuns =
+				currentRunIds.length === runIds.length &&
+				runIds.every((runId) => currentRunIds.includes(runId));
+			if (!sameRuns || checksStateSignature(current.statusCheckRollup) !== baselineSignature) {
+				return "changed";
+			}
+			return current;
+		};
+		async function rerun() {
+			const value = pr();
+			if (!value || rerunAction() !== "enabled") {
+				return;
+			}
+			const runIds = rerunRunIdsOf(value);
+			if (runIds.length === 0) {
+				return;
+			}
+			const targetDirectory = directory();
+			const targetKey = rerunKeyOf(value);
+			const baselineSignature = checksStateSignature(value.statusCheckRollup);
+			const baselineByRun = checksSignaturesForRuns(value, runIds);
+			const confirmed = await context.ui.dialog.confirm({
+				title: "Rerun failed checks",
+				message: `Rerun failed jobs for ${runIds.length} ${runIds.length === 1 ? "failed workflow run" : "failed workflow runs"} on PR #${value.number}?`,
+				label: { confirm: "Rerun", cancel: "Cancel" },
+			});
+			if (confirmed !== true || lifecycle.signal.aborted) {
+				return;
+			}
+			const current = currentRerunTarget({
+				current: pr(),
+				targetKey,
+				targetDirectory,
+				runIds,
+				baselineSignature,
+			});
+			if (current === "changed") {
+				toast("Checks changed; confirm Rerun again", "warning");
+				return;
+			}
+			if (!current) {
+				return;
+			}
+			await startRerun(current, targetDirectory, targetKey, baselineByRun);
 		}
 
 		function openCommentPreview(mode: PreviewMode) {
@@ -682,6 +878,7 @@ export default Plugin.define({
 				onCleanup(() => clearInterval(timer));
 			});
 			onCleanup(() => {
+				clearAllRerunTimers();
 				monitor?.stop();
 				monitor = undefined;
 			});
@@ -726,18 +923,22 @@ export default Plugin.define({
 							<Show when={state().error}>
 								<text fg={theme().text.feedback.warning.base}>{errorText()}</text>
 							</Show>
-							<box flexDirection="row" gap={1} flexWrap="wrap">
-								<ActionButton
-									label={state().loading ? "Refreshing" : "Refresh"}
-									theme={theme()}
-									disabled={state().loading}
-									onPress={() => monitor?.tick(true)}
-								/>
-								<Show when={pr()}>
-									<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
-									<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
-								</Show>
-							</box>
+							<Show when={rerunAction() !== "hidden" || Boolean(pr())}>
+								<box flexDirection="row" gap={1} flexWrap="wrap">
+									<Show when={rerunAction() !== "hidden"}>
+										<ActionButton
+											label="Rerun"
+											theme={theme()}
+											disabled={rerunAction() === "disabled"}
+											onPress={() => void rerun()}
+										/>
+									</Show>
+									<Show when={pr()}>
+										<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
+										<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
+									</Show>
+								</box>
+							</Show>
 						</>
 					) : null}
 				</box>
