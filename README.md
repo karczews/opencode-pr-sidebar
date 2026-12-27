@@ -28,7 +28,7 @@ in [`openspec/specs/pr-sidebar/spec.md`](openspec/specs/pr-sidebar/spec.md).
 ```sh
 opencode plugin add opencode2-pr-sidebar
 # pin a published version if you prefer:
-opencode plugin add opencode2-pr-sidebar@0.6.0
+opencode plugin add opencode2-pr-sidebar@0.7.0
 ```
 <!-- x-release-please-end -->
 
@@ -40,7 +40,7 @@ Update later with `opencode plugin update opencode2-pr-sidebar`.
 ```sh
 opencode plugin add github:karczews/opencode-pr-sidebar
 # pin a release tag if you prefer:
-opencode plugin add 'github:karczews/opencode-pr-sidebar#v0.6.0'
+opencode plugin add 'github:karczews/opencode-pr-sidebar#v0.7.0'
 ```
 <!-- x-release-please-end -->
 

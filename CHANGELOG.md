@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.6.0...v0.7.0) (2026-12-27)
+
+
+### Features
+
+* **pr-sidebar:** rerun failed checks from the card ([#83](https://github.com/karczews/opencode-pr-sidebar/issues/83)) ([cb2cb29](https://github.com/karczews/opencode-pr-sidebar/commit/cb2cb297f20d657bb10bc52df584cb05a3dbb525))
+
 ## [0.6.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.5.0...v0.6.0) (2026-12-23)
 
 
