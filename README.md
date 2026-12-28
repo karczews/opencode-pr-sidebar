@@ -82,7 +82,7 @@ notes.
    | ✓ 3  ✗ 1  ◌ 0                             |
    | ✗ lint                                    |
    | +120 / -30 / 8 files                      |
-   | 0 unresolved / 12 threads                 |
+   | 4 unresolved / 12 threads                 |
    | Updated 2h ago                            |
    | Checked 1m ago                            |
    | [ Rerun ] [ Copy URL ] [ Open ]           |

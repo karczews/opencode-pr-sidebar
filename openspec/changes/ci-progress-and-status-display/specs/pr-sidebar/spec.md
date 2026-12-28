@@ -94,15 +94,19 @@ The system SHALL open a centered xlarge preview dialog filtered to one status wh
 - **THEN** its gloss, annotations, and step line appear under its row in both views, and detail lines never appear under passed, skipped, or pending rows in either view.
 
 ### Requirement: Display comment counts
-The system SHALL display thread activity as `X unresolved / Y threads`, where `X` is the unresolved review-thread count (with a trailing `+` when the fetched thread page is capped and unresolved threads may remain) and `Y` is the total review-thread count reported by GitHub. The unresolved portion SHALL be amber when the unresolved count is greater than zero and green when it is zero; the separator and thread total SHALL be muted.
+The system SHALL display `X unresolved / Y threads`, where `X` is the unresolved review-thread count (trailing `+` when the fetched thread page is capped) and `Y` is the total review-thread count from GitHub. The unresolved portion SHALL be amber when the count is positive or the thread page is capped, and green only when the full thread set was fetched with zero unresolved; the separator and total SHALL be muted.
 
 #### Scenario: Comment counts
 - **WHEN** the pull request has unresolved threads and total threads
 - **THEN** the card shows `X unresolved / Y threads`, for example `4 unresolved / 12 threads`, with `4 unresolved` amber and the separator plus `12 threads` muted.
 
 #### Scenario: Zero unresolved threads
-- **WHEN** the unresolved count is zero
+- **WHEN** the full thread set was fetched and the unresolved count is zero
 - **THEN** `0 unresolved` renders in green, followed by muted ` / Y threads`.
+
+#### Scenario: Capped thread page lower bound
+- **WHEN** the fetched review-thread page is capped below the reported total and no fetched thread is unresolved
+- **THEN** `0+ unresolved` renders in amber, followed by muted ` / Y threads`.
 
 ### Requirement: Make comment counts clickable
 The system SHALL make `X unresolved` and `Y threads` distinct left-clickable targets with a hover affordance that does not change layout: `X unresolved` opens the unresolved-only thread preview and `Y threads` opens the review-threads preview.

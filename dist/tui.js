@@ -850,6 +850,8 @@ function CiBlock(props) {
 function PrCard(props) {
   // One memoized summary per card: the merge, review, and checks lines share it.
   const summary = createMemo(() => summarize(props.pr));
+  const unresolvedLowerBound = () => props.pr.preview.threads.length < props.pr.preview.totals.threads;
+  const unresolvedTone = () => props.pr.unresolvedThreads > 0 || unresolvedLowerBound() ? "warning" : "success";
   return [(() => {
     var _el$66 = _$createElement("box"),
       _el$67 = _$createElement("box"),
@@ -1001,7 +1003,7 @@ function PrCard(props) {
         return props.theme;
       },
       get fg() {
-        return toneColor(props.theme, props.pr.unresolvedThreads > 0 ? "warning" : "success");
+        return toneColor(props.theme, unresolvedTone());
       },
       onPress: () => props.onPreview("unresolved")
     }), _el$98);

@@ -667,6 +667,10 @@ function PrCard(props: {
 }) {
 	// One memoized summary per card: the merge, review, and checks lines share it.
 	const summary = createMemo(() => summarize(props.pr));
+	const unresolvedLowerBound = () =>
+		props.pr.preview.threads.length < props.pr.preview.totals.threads;
+	const unresolvedTone = (): Tone =>
+		props.pr.unresolvedThreads > 0 || unresolvedLowerBound() ? "warning" : "success";
 	return (
 		<>
 			<box>
@@ -734,7 +738,7 @@ function PrCard(props: {
 					<CountTarget
 						label={unresolvedCountLabel(props.pr)}
 						theme={props.theme}
-						fg={toneColor(props.theme, props.pr.unresolvedThreads > 0 ? "warning" : "success")}
+						fg={toneColor(props.theme, unresolvedTone())}
 						onPress={() => props.onPreview("unresolved")}
 					/>
 					<text flexShrink={0} fg={props.theme.text.muted}>

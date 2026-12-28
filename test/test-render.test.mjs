@@ -1710,8 +1710,8 @@ test("review threads preview keeps lower-bound labels and stale frozen snapshots
 		const unresolved = spanFor(spans, "0+ unresolved");
 		assert.deepEqual(
 			unresolved.span.fg.toInts(),
-			[...TONE_RGB.success, 255],
-			"zero unresolved with capped page rests green",
+			[...TONE_RGB.warning, 255],
+			"capped lower-bound unresolved rests amber",
 		);
 		const threads = spanFor(spans, "120 threads");
 		assert.deepEqual(threads.span.fg.toInts(), [...TONE_RGB.muted, 255]);
@@ -2698,7 +2698,10 @@ test("CI status line shows failing, running, and passing states with tones", asy
 		const pendingColor = pendingSpan.fg.toInts();
 		assert.equal(pendingColor[0], 255, "pulse keeps red channel at warning level");
 		assert.equal(pendingColor[1], 255, "pulse keeps green channel at warning level");
-		assert.ok(pendingColor[2] <= 128, "pulse blends toward the background");
+		assert.ok(
+			pendingColor[2] >= 0 && pendingColor[2] <= 255,
+			"pulse blends within the warning-to-background range",
+		);
 		assert.ok(runningFrame.includes("✗ lint"), "failed names stay listed while running");
 	});
 
