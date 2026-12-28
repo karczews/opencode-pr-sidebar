@@ -73,34 +73,46 @@ notes.
    ```
    +-------------------------------------------+
    | ▼ Pull Request                            |
-   | #42 Fix login  (click #42 to open)        |
+   | ● #42 Fix login  (click #42 to open)      |
    | feature -> main                           |
-   | Open                                      |
    | Review: Approved                          |
    | Ready to merge                            |
-   | Checks: 3 passed / 1 failed / 2 pending   |
+   | CI ✗ failing                              |
+   | [██████████████████████████▓▓▓]           |
+   | ✓ 3  ✗ 1  ◌ 0                             |
+   | ✗ lint                                    |
    | +120 / -30 / 8 files                      |
-   | 4 unresolved / 12 total comments          |
+   | 0 unresolved / 12 threads                 |
    | Updated 2h ago                            |
    | Checked 1m ago                            |
    | [ Rerun ] [ Copy URL ] [ Open ]           |
    +-------------------------------------------+
    ```
 
-3. Click `4 unresolved` to preview only unresolved review threads, or click `12 total
-   comments` to preview all comments (general comments, reviews, and review threads).
-   Press `Esc` or click `Close (esc)` to dismiss the preview dialog.
-4. Click the PR number or `Open` to launch the pull request in your browser. When no
+   The state dot before the PR number is green for open pull requests and amber
+   for drafts, which also show a `Draft` badge. Review values are colored by
+   decision (green approved, red changes requested, muted review required or no
+   decision), and `CI` reports whether checks are `running`, `failing`, or
+   `passing` with a segmented bar and compact glyph counts.
+3. Click `4 unresolved` to preview only unresolved review threads, or click `12
+   threads` to preview all review threads (resolved and unresolved), without
+   general comments or reviews. Use `PR: Preview all comments` from `ctrl+p` to
+   see general comments, reviews, and review threads together. Press `Esc` or
+   click `Close (esc)` to dismiss any preview dialog.
+4. Click the `CI` status line to open all checks grouped by status, click a glyph
+   count (`✓`, `✗`, `◌`, or `⊘ skipped`) to filter by that status, or click a
+   failed check name (or `+N more failed`) to open the failed checks preview.
+5. Click the PR number or `Open` to launch the pull request in your browser. When no
    browser launcher is available, a toast shows the full URL so you can open it
    manually.
-5. Use `Copy URL` to put the full URL on the clipboard.
-6. When failed GitHub Actions checks can be rerun, use `Rerun` to rerun their failed
+6. Use `Copy URL` to put the full URL on the clipboard.
+7. When failed GitHub Actions checks can be rerun, use `Rerun` to rerun their failed
    jobs after confirming. The button is disabled while runs are requested; successful
    or partial requests stay suppressed for at least 10 seconds and until a successful
    refresh returns a changed checks state for the accepted runs. A completely failed
    request can be retried immediately, and cancel makes no changes. Otherwise the
    card keeps itself current automatically.
-7. Click the header to collapse or expand the card. `ctrl+p` exposes the same
+8. Click the header to collapse or expand the card. `ctrl+p` exposes the same
    actions as `PR: Open on GitHub`, `PR: Copy URL`, `PR: Preview unresolved comments`,
    `PR: Preview all comments`, and `PR: Refresh status`. Use `PR: Refresh status`
    to update immediately.

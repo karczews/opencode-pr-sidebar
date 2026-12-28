@@ -3,8 +3,11 @@ import { test } from "node:test";
 import {
 	ageOf,
 	checksLineOf,
+	ciBarSegments,
+	ciStateOf,
 	clean,
 	cleanBody,
+	type CheckCounts,
 	type CommentPreview,
 	commentPreviewMarkdown,
 	checkDurationOf,
@@ -24,6 +27,9 @@ import {
 	countsQuery,
 	createMonitor,
 	REVIEW_PAGE_SIZE,
+	FAILED_NAMES_LIMIT,
+	REVIEW_TONE,
+	type ReviewDecision,
 	detectRepo,
 	detectTrackedRepository,
 	type Execute,
@@ -775,6 +781,102 @@ test("commentPreviewMarkdown renders only unresolved threads in unresolved mode"
 	]) {
 		assert.ok(!unresolved.includes(absent), `must omit ${JSON.stringify(absent)}`);
 	}
+});
+
+test("commentPreviewMarkdown renders all review threads in threads mode", () => {
+	const threads = commentPreviewMarkdown(previewFixture(), "threads");
+	for (const expected of [
+		"### `src/a.ts` · unresolved",
+		"### `src/b.ts` · resolved",
+		"**@carol** · 2026-12-19 12:00 UTC",
+		"Fix this",
+		"**Reply from @dave** · 2026-12-19 12:10 UTC",
+		"Resolved note",
+	]) {
+		assert.ok(threads.includes(expected), `missing ${JSON.stringify(expected)}`);
+	}
+	for (const absent of [
+		"General body",
+		"Review body",
+		"## General comments",
+		"## Reviews",
+		"@alice",
+		"@bob",
+	]) {
+		assert.ok(!threads.includes(absent), `must omit ${JSON.stringify(absent)}`);
+	}
+});
+
+test("commentPreviewMarkdown threads mode shows truncation notices and empty state", () => {
+	const empty: CommentPreview = {
+		comments: [],
+		reviews: [],
+		threads: [],
+		totals: { comments: 0, reviews: 0, threads: 0 },
+	};
+	assert.equal(commentPreviewMarkdown(empty, "threads"), "No review threads.");
+	const capped: CommentPreview = {
+		...previewFixture(),
+		totals: { comments: 1, reviews: 2, threads: 120 },
+	};
+	const threads = commentPreviewMarkdown(capped, "threads");
+	assert.ok(threads.includes("_Showing first 2 of 120 review threads._"));
+	const cappedEmpty: CommentPreview = {
+		comments: [],
+		reviews: [],
+		threads: [],
+		totals: { comments: 0, reviews: 0, threads: 5 },
+	};
+	const qualified = commentPreviewMarkdown(cappedEmpty, "threads");
+	assert.ok(qualified.includes("_Showing first 0 of 5 review threads._"));
+	assert.ok(qualified.startsWith("No review threads"));
+	assert.ok(!qualified.includes("### "));
+});
+
+test("commentPreviewMarkdown threads mode sanitizes bodies and contains fences", () => {
+	const preview: CommentPreview = {
+		comments: [
+			{
+				author: "general",
+				createdAt: "2026-12-19T09:00:00Z",
+				body: "General hidden",
+			},
+		],
+		reviews: [],
+		threads: [
+			{
+				path: "src/a.ts",
+				isResolved: false,
+				totalComments: 1,
+				comments: [
+					{
+						author: "a",
+						createdAt: "2026-12-19T10:00:00Z",
+						body: "```ts\nconst x = 1\n\x1b[31mred\u202e",
+					},
+				],
+			},
+			{
+				path: "src/b.ts",
+				isResolved: true,
+				totalComments: 1,
+				comments: [
+					{
+						author: "b",
+						createdAt: "2026-12-19T11:00:00Z",
+						body: "Later thread",
+					},
+				],
+			},
+		],
+		totals: { comments: 1, reviews: 0, threads: 2 },
+	};
+	const threads = commentPreviewMarkdown(preview, "threads");
+	assert.ok(threads.includes("```ts\nconst x = 1\nred\n```\n\n---\n\n### `src/b.ts` · resolved"));
+	assert.ok(threads.includes("**@a** · 2026-12-19 10:00 UTC"));
+	assert.ok(!threads.includes("\x1b"), "must strip escape sequences");
+	assert.ok(!threads.includes("\u202e"), "must strip bidi overrides");
+	assert.ok(!threads.includes("General hidden"), "must omit general comments");
 });
 
 test("commentPreviewMarkdown all mode renders every comment category and state", () => {
@@ -1701,6 +1803,107 @@ test("summarizeChecks aggregates without inventing results", () => {
 		{ __typename: "StatusContext", state: "SKIPPED" },
 	]);
 	assert.deepEqual(counts, { passed: 2, failed: 8, pending: 3, skipped: 3 });
+});
+
+test("ciStateOf picks one state with pending taking precedence", () => {
+	const cases: Array<[CheckCounts, string]> = [
+		[{ passed: 0, failed: 0, pending: 0, skipped: 0 }, "none"],
+		[{ passed: 1, failed: 1, pending: 1, skipped: 1 }, "running"],
+		[{ passed: 0, failed: 2, pending: 1, skipped: 0 }, "running"],
+		[{ passed: 0, failed: 1, pending: 0, skipped: 0 }, "failing"],
+		[{ passed: 3, failed: 1, pending: 0, skipped: 0 }, "failing"],
+		[{ passed: 3, failed: 0, pending: 0, skipped: 0 }, "passing"],
+		[{ passed: 0, failed: 0, pending: 0, skipped: 2 }, "passing"],
+	];
+	for (const [counts, expected] of cases) {
+		assert.equal(ciStateOf(counts), expected, JSON.stringify(counts));
+	}
+});
+
+test("REVIEW_TONE covers every review decision", () => {
+	assert.deepEqual(REVIEW_TONE, {
+		APPROVED: "success",
+		CHANGES_REQUESTED: "error",
+		REVIEW_REQUIRED: "muted",
+		"": "muted",
+	} satisfies Record<ReviewDecision, Tone>);
+});
+
+test("FAILED_NAMES_LIMIT caps on-card failed names at three", () => {
+	assert.equal(FAILED_NAMES_LIMIT, 3);
+});
+
+test("ciBarSegments allocates exact widths with a base cell per nonzero status", () => {
+	const mixed: CheckCounts = { passed: 6, failed: 2, pending: 1, skipped: 1 };
+	assert.deepEqual(ciBarSegments(mixed, 0), []);
+	assert.deepEqual(ciBarSegments(mixed, -5), []);
+	assert.deepEqual(ciBarSegments(mixed, Number.NaN), []);
+	assert.deepEqual(ciBarSegments({ passed: 0, failed: 0, pending: 0, skipped: 0 }, 28), []);
+
+	// Widths smaller than the number of nonzero statuses keep fixed order.
+	assert.deepEqual(ciBarSegments(mixed, 1), [{ status: "passed", cells: 1 }]);
+	assert.deepEqual(ciBarSegments(mixed, 2), [
+		{ status: "passed", cells: 1 },
+		{ status: "failed", cells: 1 },
+	]);
+	assert.deepEqual(ciBarSegments(mixed, 3), [
+		{ status: "passed", cells: 1 },
+		{ status: "failed", cells: 1 },
+		{ status: "pending", cells: 1 },
+	]);
+
+	for (const width of [4, 5, 12, 28]) {
+		const segments = ciBarSegments(mixed, width);
+		assert.deepEqual(
+			segments.map((segment) => segment.status),
+			["passed", "failed", "pending", "skipped"],
+		);
+		assert.equal(
+			segments.reduce((sum, segment) => sum + segment.cells, 0),
+			width,
+			`cells must sum to ${width}`,
+		);
+		for (const segment of segments) {
+			assert.ok(segment.cells >= 1, `nonzero status needs a cell at width ${width}`);
+		}
+	}
+
+	assert.deepEqual(ciBarSegments(mixed, 28), [
+		{ status: "passed", cells: 16 },
+		{ status: "failed", cells: 6 },
+		{ status: "pending", cells: 3 },
+		{ status: "skipped", cells: 3 },
+	]);
+});
+
+test("ciBarSegments omits zero-count statuses and handles skewed ratios", () => {
+	const skewed: CheckCounts = { passed: 99, failed: 1, pending: 1, skipped: 0 };
+	const segments = ciBarSegments(skewed, 28);
+	assert.deepEqual(
+		segments.map((segment) => segment.status),
+		["passed", "failed", "pending"],
+	);
+	assert.equal(
+		segments.reduce((sum, segment) => sum + segment.cells, 0),
+		28,
+	);
+	for (const segment of segments) {
+		assert.ok(segment.cells >= 1);
+	}
+	const [passedSegment, failedSegment] = segments;
+	assert.ok(passedSegment && failedSegment);
+	assert.ok(passedSegment.cells > failedSegment.cells);
+
+	assert.deepEqual(ciBarSegments({ passed: 0, failed: 0, pending: 5, skipped: 0 }, 10), [
+		{ status: "pending", cells: 10 },
+	]);
+	assert.deepEqual(ciBarSegments({ passed: 0, failed: 2, pending: 0, skipped: 1 }, 1), [
+		{ status: "failed", cells: 1 },
+	]);
+	assert.deepEqual(ciBarSegments({ passed: 1000, failed: 1, pending: 0, skipped: 0 }, 4), [
+		{ status: "passed", cells: 3 },
+		{ status: "failed", cells: 1 },
+	]);
 });
 
 test("checkStatusOf classifies every rollup entry shape", () => {
