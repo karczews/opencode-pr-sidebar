@@ -2698,10 +2698,26 @@ test("CI status line shows failing, running, and passing states with tones", asy
 		const pendingColor = pendingSpan.fg.toInts();
 		assert.equal(pendingColor[0], 255, "pulse keeps red channel at warning level");
 		assert.equal(pendingColor[1], 255, "pulse keeps green channel at warning level");
-		assert.ok(
-			pendingColor[2] >= 0 && pendingColor[2] <= 255,
-			"pulse blends within the warning-to-background range",
-		);
+		const pendingColorOf = () => {
+			const segment = setup
+				.captureSpans()
+				.lines.flatMap((line) => line.spans)
+				.find((span) => span.text.includes("▒"));
+			return segment?.fg.toInts();
+		};
+		let pulsedColor;
+		for (let attempt = 0; attempt < 100 && !pulsedColor; attempt++) {
+			await setup.flush();
+			const nextColor = pendingColorOf();
+			if (nextColor && nextColor[2] !== pendingColor[2]) {
+				pulsedColor = nextColor;
+			} else {
+				await sleep(25);
+			}
+		}
+		assert.ok(pulsedColor, "pulse changes the pending segment color across ticks");
+		assert.equal(pulsedColor[0], 255, "pulsed color keeps red channel at warning level");
+		assert.equal(pulsedColor[1], 255, "pulsed color keeps green channel at warning level");
 		assert.ok(runningFrame.includes("✗ lint"), "failed names stay listed while running");
 	});
 
