@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.7.0...v0.8.0) (2026-12-29)
+
+
+### Features
+
+* **pr-sidebar:** add CI progress bar and status badges ([#85](https://github.com/karczews/opencode-pr-sidebar/issues/85)) ([110772e](https://github.com/karczews/opencode-pr-sidebar/commit/110772e84679cd9c24772e1fbd4e53d76dc9c1d7))
+
 ## [0.7.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.6.0...v0.7.0) (2026-12-27)
 
 
