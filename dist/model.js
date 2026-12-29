@@ -911,6 +911,17 @@ function unresolvedPreviewMarkdown(preview) {
     const body = threads.map(threadMarkdown).join("\n\n---\n\n");
     return notice ? `${notice}\n\n${body}` : body;
 }
+function allThreadsPreviewMarkdown(preview) {
+    const notice = truncationLine("review threads", preview.threads.length, preview.totals.threads);
+    if (preview.threads.length === 0) {
+        if (notice) {
+            return `No review threads in the fetched thread page.\n\n${notice}`;
+        }
+        return "No review threads.";
+    }
+    const body = preview.threads.map(threadMarkdown).join("\n\n---\n\n");
+    return notice ? `${notice}\n\n${body}` : body;
+}
 function allCommentsPreviewMarkdown(preview) {
     const total = preview.totals.comments + preview.totals.reviews + preview.totals.threads;
     if (total === 0 &&
@@ -927,9 +938,13 @@ function allCommentsPreviewMarkdown(preview) {
     return sections.join("\n\n");
 }
 export function commentPreviewMarkdown(preview, mode) {
-    return mode === "unresolved"
-        ? unresolvedPreviewMarkdown(preview)
-        : allCommentsPreviewMarkdown(preview);
+    if (mode === "unresolved") {
+        return unresolvedPreviewMarkdown(preview);
+    }
+    if (mode === "threads") {
+        return allThreadsPreviewMarkdown(preview);
+    }
+    return allCommentsPreviewMarkdown(preview);
 }
 export function unresolvedCountLabel(pr) {
     const lowerBound = pr.preview.threads.length < pr.preview.totals.threads;
@@ -964,6 +979,7 @@ export const CHECK_STATUS_LABELS = {
     pending: "Pending",
     skipped: "Skipped",
 };
+export const FAILED_NAMES_LIMIT = 3;
 const FAILED_CONCLUSIONS = new Set([
     "FAILURE",
     "CANCELLED",
@@ -1023,6 +1039,52 @@ export function checksByStatus(rollup) {
         grouped[checkStatusOf(check)].push(check);
     }
     return grouped;
+}
+export function ciStateOf(counts) {
+    const total = counts.passed + counts.failed + counts.pending + counts.skipped;
+    if (total === 0) {
+        return "none";
+    }
+    if (counts.pending > 0) {
+        return "running";
+    }
+    if (counts.failed > 0) {
+        return "failing";
+    }
+    return "passing";
+}
+export function ciBarSegments(counts, innerWidth) {
+    const total = counts.passed + counts.failed + counts.pending + counts.skipped;
+    if (total === 0 || !Number.isFinite(innerWidth) || innerWidth < 1) {
+        return [];
+    }
+    const width = Math.floor(innerWidth);
+    const active = CHECK_STATUSES.filter((status) => counts[status] > 0);
+    if (width < active.length) {
+        return active.slice(0, width).map((status) => ({ status, cells: 1 }));
+    }
+    const remaining = width - active.length;
+    const allocations = active.map((status, index) => {
+        const scaled = counts[status] * remaining;
+        const baseExtra = Math.floor(scaled / total);
+        return {
+            status,
+            index,
+            cells: 1 + baseExtra,
+            remainder: scaled % total,
+        };
+    });
+    let leftover = width - allocations.reduce((sum, entry) => sum + entry.cells, 0);
+    if (leftover > 0) {
+        const ranked = [...allocations].sort((left, right) => right.remainder - left.remainder || left.index - right.index);
+        for (let slot = 0; leftover > 0; slot++, leftover--) {
+            const target = ranked[slot % ranked.length];
+            if (target) {
+                target.cells++;
+            }
+        }
+    }
+    return allocations.map(({ status, cells }) => ({ status, cells }));
 }
 export function checkNameOf(check) {
     return clean(check.name ?? "") || clean(check.context ?? "") || "Unknown check";
@@ -1358,6 +1420,12 @@ export const summarizeReview = {
     CHANGES_REQUESTED: "Changes requested",
     REVIEW_REQUIRED: "Review required",
     "": "No review decision",
+};
+export const REVIEW_TONE = {
+    APPROVED: "success",
+    CHANGES_REQUESTED: "error",
+    REVIEW_REQUIRED: "muted",
+    "": "muted",
 };
 export function lifecycleOf(pr) {
     if (pr.state === "MERGED") {

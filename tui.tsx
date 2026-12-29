@@ -5,7 +5,7 @@ import type { ResolvedTheme } from "@opencode/theme/tui";
 import {
 	CodeRenderable,
 	type Renderable,
-	type RGBA,
+	RGBA,
 	SyntaxStyle,
 	TextAttributes,
 	isRenderable,
@@ -14,6 +14,7 @@ import {
 	createEffect,
 	createMemo,
 	createSignal,
+	For,
 	type JSX,
 	onCleanup,
 	onMount,
@@ -24,6 +25,7 @@ import {
 	CHECK_STATUS_LABELS,
 	CHECK_STATUSES,
 	type CheckAnnotation,
+	type CheckCounts,
 	type CheckEntry,
 	type CheckStatus,
 	checkFailureGloss,
@@ -32,18 +34,21 @@ import {
 	checkOutcomeOf,
 	checkStatusOf,
 	checksByStatus,
-	checksLineOf,
 	checksSignaturesForRuns,
 	checksStateSignature,
+	ciBarSegments,
+	ciStateOf,
 	clean,
 	commentPreviewMarkdown,
 	copyToClipboard,
 	createMonitor,
+	FAILED_NAMES_LIMIT,
 	MERGE_TONE,
 	type Monitor,
 	openBrowser,
 	type PreviewMode,
 	type PullRequest,
+	REVIEW_TONE,
 	RERUN_COOLDOWN_MS,
 	rerunActionState,
 	rerunFailedRuns,
@@ -57,9 +62,19 @@ import {
 } from "./model.ts";
 
 const POLL_MS = 5000;
+const CI_TICK_MS = 100;
+const CI_BAR_FALLBACK_WIDTH = 28;
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
+const CI_BAR_GLYPHS: Record<CheckStatus, string> = {
+	passed: "█",
+	failed: "▓",
+	pending: "▒",
+	skipped: "░",
+};
 
 const PREVIEW_TITLES: Record<PreviewMode, string> = {
 	unresolved: "Unresolved review threads",
+	threads: "Review threads",
 	all: "All comments",
 };
 
@@ -79,14 +94,16 @@ function toneColor(theme: ResolvedTheme, tone: Tone): RGBA {
 	return theme.text.base;
 }
 
-function lifecycleTone(state: PullRequest["state"]): Tone {
-	if (state === "MERGED") {
-		return "success";
-	}
-	if (state === "CLOSED") {
-		return "error";
-	}
-	return "base";
+function pendingPulseColor(theme: ResolvedTheme, tick: number): RGBA {
+	const alpha = 0.5 + 0.5 * Math.sin(tick / 3);
+	const [warningR, warningG, warningB] = theme.text.feedback.warning.base.toInts();
+	const [backgroundR, backgroundG, backgroundB] = theme.background.base.toInts();
+	return RGBA.fromInts(
+		Math.round(alpha * warningR + (1 - alpha) * backgroundR),
+		Math.round(alpha * warningG + (1 - alpha) * backgroundG),
+		Math.round(alpha * warningB + (1 - alpha) * backgroundB),
+		255,
+	);
 }
 
 function ActionButton(props: {
@@ -418,6 +435,226 @@ function ChecksPreviewDialog(props: {
 	);
 }
 
+function FailedNameRow(props: {
+	label: string;
+	tone: Tone;
+	theme: ResolvedTheme;
+	onPress: () => void;
+}) {
+	const [over, setOver] = createSignal(false);
+	return (
+		<box
+			flexShrink={0}
+			onMouseOver={() => setOver(true)}
+			onMouseOut={() => setOver(false)}
+			onMouseUp={(event) => {
+				if (event.button !== 0) {
+					return;
+				}
+				event.stopPropagation();
+				props.onPress();
+			}}
+		>
+			<text
+				flexShrink={1}
+				wrapMode="char"
+				fg={over() ? props.theme.markdown.link : toneColor(props.theme, props.tone)}
+				attributes={over() ? TextAttributes.UNDERLINE : undefined}
+			>
+				{props.label}
+			</text>
+		</box>
+	);
+}
+
+function CiBlock(props: {
+	counts: CheckCounts;
+	failedChecks: CheckEntry[];
+	theme: ResolvedTheme;
+	onPreviewChecks: (filter: CheckStatus | "all") => void;
+}) {
+	const state = createMemo(() => ciStateOf(props.counts));
+	const [tick, setTick] = createSignal(0);
+	const [over, setOver] = createSignal(false);
+	const [innerWidth, setInnerWidth] = createSignal(CI_BAR_FALLBACK_WIDTH);
+	let track: Renderable | undefined;
+
+	const measureTrack = () => {
+		if (!track) {
+			return;
+		}
+		const width = Math.floor(track.width);
+		if (Number.isFinite(width) && width > 1) {
+			setInnerWidth(Math.max(1, width - 2));
+		}
+	};
+	onCleanup(() => track?.off("resize", measureTrack));
+	onMount(measureTrack);
+
+	createEffect(() => {
+		if (props.counts.pending <= 0) {
+			return;
+		}
+		const timer = setInterval(() => {
+			setTick((value) => value + 1);
+		}, CI_TICK_MS);
+		timer.unref?.();
+		onCleanup(() => clearInterval(timer));
+	});
+
+	const segments = createMemo(() => ciBarSegments(props.counts, innerWidth()));
+	const cellsFor = (status: CheckStatus) =>
+		segments().find((segment) => segment.status === status)?.cells ?? 0;
+	const ciLabelColor = () => (over() ? props.theme.markdown.link : props.theme.text.muted);
+	const statusColor = () => {
+		const current = state();
+		if (current === "running") {
+			return toneColor(props.theme, "warning");
+		}
+		if (current === "failing") {
+			return toneColor(props.theme, "error");
+		}
+		return toneColor(props.theme, "success");
+	};
+	const statusFg = () => (over() ? props.theme.markdown.link : statusColor());
+	const ciAttributes = () => (over() ? TextAttributes.UNDERLINE : undefined);
+
+	return (
+		<Show
+			when={state() !== "none"}
+			fallback={<text fg={props.theme.text.muted}>No checks reported</text>}
+		>
+			<box flexDirection="column">
+				<box
+					flexDirection="row"
+					flexWrap="wrap"
+					onMouseOver={() => setOver(true)}
+					onMouseOut={() => setOver(false)}
+					onMouseUp={(event) => {
+						if (event.button !== 0) {
+							return;
+						}
+						event.stopPropagation();
+						props.onPreviewChecks("all");
+					}}
+				>
+					<text fg={ciLabelColor()} attributes={ciAttributes()}>
+						CI{" "}
+					</text>
+					<Show
+						when={state() === "running"}
+						fallback={
+							<text fg={statusFg()} attributes={ciAttributes()}>
+								{state() === "failing" ? "✗ failing" : "✓ passing"}
+							</text>
+						}
+					>
+						<text fg={statusFg()} attributes={ciAttributes()}>
+							{`${SPINNER_FRAMES[tick() % SPINNER_FRAMES.length]} running`}
+						</text>
+					</Show>
+				</box>
+				<box
+					flexDirection="row"
+					flexWrap="no-wrap"
+					width="100%"
+					ref={(renderable) => {
+						track = renderable;
+						measureTrack();
+						renderable.on("resize", measureTrack);
+					}}
+				>
+					<text flexShrink={0} fg={props.theme.text.muted}>
+						[
+					</text>
+					<Show when={cellsFor("passed") > 0}>
+						<text flexShrink={0} fg={toneColor(props.theme, "success")}>
+							{CI_BAR_GLYPHS.passed.repeat(cellsFor("passed"))}
+						</text>
+					</Show>
+					<Show when={cellsFor("failed") > 0}>
+						<text flexShrink={0} fg={toneColor(props.theme, "error")}>
+							{CI_BAR_GLYPHS.failed.repeat(cellsFor("failed"))}
+						</text>
+					</Show>
+					<Show when={cellsFor("pending") > 0}>
+						<text flexShrink={0} fg={pendingPulseColor(props.theme, tick())}>
+							{CI_BAR_GLYPHS.pending.repeat(cellsFor("pending"))}
+						</text>
+					</Show>
+					<Show when={cellsFor("skipped") > 0}>
+						<text flexShrink={0} fg={props.theme.text.muted}>
+							{CI_BAR_GLYPHS.skipped.repeat(cellsFor("skipped"))}
+						</text>
+					</Show>
+					<text flexShrink={0} fg={props.theme.text.muted}>
+						]
+					</text>
+				</box>
+				<box flexDirection="row" flexWrap="wrap">
+					<CountTarget
+						label={`✓ ${props.counts.passed}`}
+						theme={props.theme}
+						fg={toneColor(props.theme, "success")}
+						onPress={() => props.onPreviewChecks("passed")}
+					/>
+					<text flexShrink={0} fg={props.theme.text.muted}>
+						{"  "}
+					</text>
+					<CountTarget
+						label={`✗ ${props.counts.failed}`}
+						theme={props.theme}
+						fg={toneColor(props.theme, "error")}
+						onPress={() => props.onPreviewChecks("failed")}
+					/>
+					<text flexShrink={0} fg={props.theme.text.muted}>
+						{"  "}
+					</text>
+					<CountTarget
+						label={`◌ ${props.counts.pending}`}
+						theme={props.theme}
+						fg={toneColor(props.theme, "warning")}
+						onPress={() => props.onPreviewChecks("pending")}
+					/>
+					<Show when={props.counts.skipped > 0}>
+						<text flexShrink={0} fg={props.theme.text.muted}>
+							{"  "}
+						</text>
+						<CountTarget
+							label={`⊘ ${props.counts.skipped} skipped`}
+							theme={props.theme}
+							fg={props.theme.text.muted}
+							onPress={() => props.onPreviewChecks("skipped")}
+						/>
+					</Show>
+				</box>
+				<Show when={props.failedChecks.length > 0}>
+					<box flexDirection="column">
+						<For each={props.failedChecks.slice(0, FAILED_NAMES_LIMIT)}>
+							{(check) => (
+								<FailedNameRow
+									label={`✗ ${checkNameOf(check)}`}
+									tone="error"
+									theme={props.theme}
+									onPress={() => props.onPreviewChecks("failed")}
+								/>
+							)}
+						</For>
+						<Show when={props.failedChecks.length > FAILED_NAMES_LIMIT}>
+							<FailedNameRow
+								label={`+${props.failedChecks.length - FAILED_NAMES_LIMIT} more failed`}
+								tone="muted"
+								theme={props.theme}
+								onPress={() => props.onPreviewChecks("failed")}
+							/>
+						</Show>
+					</box>
+				</Show>
+			</box>
+		</Show>
+	);
+}
+
 function PrCard(props: {
 	pr: PullRequest;
 	now: number;
@@ -430,11 +667,21 @@ function PrCard(props: {
 }) {
 	// One memoized summary per card: the merge, review, and checks lines share it.
 	const summary = createMemo(() => summarize(props.pr));
+	const unresolvedLowerBound = () =>
+		props.pr.preview.threads.length < props.pr.preview.totals.threads;
+	const unresolvedTone = (): Tone =>
+		props.pr.unresolvedThreads > 0 || unresolvedLowerBound() ? "warning" : "success";
 	return (
 		<>
 			<box>
 				{/* Spans get no mouse events, so the number link needs its own text node. */}
 				<box flexDirection="row" gap={1}>
+					<text
+						flexShrink={0}
+						fg={toneColor(props.theme, props.pr.isDraft ? "warning" : "success")}
+					>
+						●
+					</text>
 					<text
 						flexShrink={0}
 						fg={props.theme.markdown.link}
@@ -459,67 +706,28 @@ function PrCard(props: {
 				<text fg={props.theme.text.muted}>
 					{clean(props.pr.headRefName)} {"->"} {clean(props.pr.baseRefName)}
 				</text>
+				<Show when={props.pr.isDraft}>
+					<text fg={toneColor(props.theme, "warning")}>
+						<b>Draft</b>
+					</text>
+				</Show>
 			</box>
 			<box>
-				<text fg={toneColor(props.theme, lifecycleTone(props.pr.state))}>
-					{summary().lifecycle}
-				</text>
-				<text fg={props.theme.text.muted}>Review: {summary().review}</text>
+				<box flexDirection="row" flexWrap="wrap">
+					<text fg={props.theme.text.muted}>Review: </text>
+					<text fg={toneColor(props.theme, REVIEW_TONE[props.pr.reviewDecision])}>
+						{summary().review}
+					</text>
+				</box>
 				<text fg={toneColor(props.theme, MERGE_TONE[summary().merge])}>
 					<b>{summary().merge}</b>
 				</text>
-				{summary().checks.passed +
-					summary().checks.failed +
-					summary().checks.pending +
-					summary().checks.skipped ===
-				0 ? (
-					<text fg={props.theme.text.muted}>{checksLineOf(summary().checks)}</text>
-				) : (
-					<box flexDirection="row" flexWrap="wrap">
-						<CountTarget
-							label="Checks:"
-							theme={props.theme}
-							onPress={() => props.onPreviewChecks("all")}
-						/>
-						<text flexShrink={0} fg={props.theme.text.muted}>
-							{" "}
-						</text>
-						<CountTarget
-							label={`${summary().checks.passed} passed`}
-							theme={props.theme}
-							onPress={() => props.onPreviewChecks("passed")}
-						/>
-						<text flexShrink={0} fg={props.theme.text.muted}>
-							{" / "}
-						</text>
-						<CountTarget
-							label={`${summary().checks.failed} failed`}
-							theme={props.theme}
-							fg={summary().checks.failed > 0 ? props.theme.text.feedback.warning.base : undefined}
-							onPress={() => props.onPreviewChecks("failed")}
-						/>
-						<text flexShrink={0} fg={props.theme.text.muted}>
-							{" / "}
-						</text>
-						<CountTarget
-							label={`${summary().checks.pending} pending`}
-							theme={props.theme}
-							onPress={() => props.onPreviewChecks("pending")}
-						/>
-						{summary().checks.skipped > 0 ? (
-							<>
-								<text flexShrink={0} fg={props.theme.text.muted}>
-									{" / "}
-								</text>
-								<CountTarget
-									label={`${summary().checks.skipped} skipped`}
-									theme={props.theme}
-									onPress={() => props.onPreviewChecks("skipped")}
-								/>
-							</>
-						) : null}
-					</box>
-				)}
+				<CiBlock
+					counts={summary().checks}
+					failedChecks={checksByStatus(props.pr.statusCheckRollup).failed}
+					theme={props.theme}
+					onPreviewChecks={props.onPreviewChecks}
+				/>
 			</box>
 			<box>
 				<text fg={props.theme.text.base}>
@@ -530,15 +738,16 @@ function PrCard(props: {
 					<CountTarget
 						label={unresolvedCountLabel(props.pr)}
 						theme={props.theme}
+						fg={toneColor(props.theme, unresolvedTone())}
 						onPress={() => props.onPreview("unresolved")}
 					/>
 					<text flexShrink={0} fg={props.theme.text.muted}>
 						{" / "}
 					</text>
 					<CountTarget
-						label={`${props.pr.totalComments} total comments`}
+						label={`${props.pr.preview.totals.threads} threads`}
 						theme={props.theme}
-						onPress={() => props.onPreview("all")}
+						onPress={() => props.onPreview("threads")}
 					/>
 				</box>
 				<text fg={props.theme.text.muted}>Updated {ageOf(props.pr.updatedAt, props.now)}</text>

@@ -10,12 +10,22 @@ import { createElement as _$createElement } from "opentui:runtime-module:%40open
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "opentui:runtime-module:%40opencode%2Fplugin%2Ftui";
 import { useRenderer, useTerminalDimensions } from "opentui:runtime-module:%40opentui%2Fsolid";
-import { CodeRenderable, SyntaxStyle, TextAttributes, isRenderable } from "opentui:runtime-module:%40opentui%2Fcore";
-import { createEffect, createMemo, createSignal, onCleanup, onMount, Show } from "opentui:runtime-module:solid-js";
-import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksLineOf, checksSignaturesForRuns, checksStateSignature, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, MERGE_TONE, openBrowser, RERUN_COOLDOWN_MS, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
+import { CodeRenderable, RGBA, SyntaxStyle, TextAttributes, isRenderable } from "opentui:runtime-module:%40opentui%2Fcore";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "opentui:runtime-module:solid-js";
+import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksSignaturesForRuns, checksStateSignature, ciBarSegments, ciStateOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, FAILED_NAMES_LIMIT, MERGE_TONE, openBrowser, REVIEW_TONE, RERUN_COOLDOWN_MS, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
 const POLL_MS = 5000;
+const CI_TICK_MS = 100;
+const CI_BAR_FALLBACK_WIDTH = 28;
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const CI_BAR_GLYPHS = {
+  passed: "█",
+  failed: "▓",
+  pending: "▒",
+  skipped: "░"
+};
 const PREVIEW_TITLES = {
   unresolved: "Unresolved review threads",
+  threads: "Review threads",
   all: "All comments"
 };
 function toneColor(theme, tone) {
@@ -33,14 +43,11 @@ function toneColor(theme, tone) {
   }
   return theme.text.base;
 }
-function lifecycleTone(state) {
-  if (state === "MERGED") {
-    return "success";
-  }
-  if (state === "CLOSED") {
-    return "error";
-  }
-  return "base";
+function pendingPulseColor(theme, tick) {
+  const alpha = 0.5 + 0.5 * Math.sin(tick / 3);
+  const [warningR, warningG, warningB] = theme.text.feedback.warning.base.toInts();
+  const [backgroundR, backgroundG, backgroundB] = theme.background.base.toInts();
+  return RGBA.fromInts(Math.round(alpha * warningR + (1 - alpha) * backgroundR), Math.round(alpha * warningG + (1 - alpha) * backgroundG), Math.round(alpha * warningB + (1 - alpha) * backgroundB), 255);
 }
 function ActionButton(props) {
   const [over, setOver] = createSignal(false);
@@ -490,245 +497,542 @@ function ChecksPreviewDialog(props) {
     }
   });
 }
+function FailedNameRow(props) {
+  const [over, setOver] = createSignal(false);
+  return (() => {
+    var _el$38 = _$createElement("box"),
+      _el$39 = _$createElement("text");
+    _$insertNode(_el$38, _el$39);
+    _$setProp(_el$38, "flexShrink", 0);
+    _$setProp(_el$38, "onMouseOver", () => setOver(true));
+    _$setProp(_el$38, "onMouseOut", () => setOver(false));
+    _$setProp(_el$38, "onMouseUp", event => {
+      if (event.button !== 0) {
+        return;
+      }
+      event.stopPropagation();
+      props.onPress();
+    });
+    _$setProp(_el$39, "flexShrink", 1);
+    _$setProp(_el$39, "wrapMode", "char");
+    _$insert(_el$39, () => props.label);
+    _$effect(_p$ => {
+      var _v$12 = over() ? props.theme.markdown.link : toneColor(props.theme, props.tone),
+        _v$13 = over() ? TextAttributes.UNDERLINE : undefined;
+      _v$12 !== _p$.e && (_p$.e = _$setProp(_el$39, "fg", _v$12, _p$.e));
+      _v$13 !== _p$.t && (_p$.t = _$setProp(_el$39, "attributes", _v$13, _p$.t));
+      return _p$;
+    }, {
+      e: undefined,
+      t: undefined
+    });
+    return _el$38;
+  })();
+}
+function CiBlock(props) {
+  const state = createMemo(() => ciStateOf(props.counts));
+  const [tick, setTick] = createSignal(0);
+  const [over, setOver] = createSignal(false);
+  const [innerWidth, setInnerWidth] = createSignal(CI_BAR_FALLBACK_WIDTH);
+  let track;
+  const measureTrack = () => {
+    if (!track) {
+      return;
+    }
+    const width = Math.floor(track.width);
+    if (Number.isFinite(width) && width > 1) {
+      setInnerWidth(Math.max(1, width - 2));
+    }
+  };
+  onCleanup(() => track?.off("resize", measureTrack));
+  onMount(measureTrack);
+  createEffect(() => {
+    if (props.counts.pending <= 0) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setTick(value => value + 1);
+    }, CI_TICK_MS);
+    timer.unref?.();
+    onCleanup(() => clearInterval(timer));
+  });
+  const segments = createMemo(() => ciBarSegments(props.counts, innerWidth()));
+  const cellsFor = status => segments().find(segment => segment.status === status)?.cells ?? 0;
+  const ciLabelColor = () => over() ? props.theme.markdown.link : props.theme.text.muted;
+  const statusColor = () => {
+    const current = state();
+    if (current === "running") {
+      return toneColor(props.theme, "warning");
+    }
+    if (current === "failing") {
+      return toneColor(props.theme, "error");
+    }
+    return toneColor(props.theme, "success");
+  };
+  const statusFg = () => over() ? props.theme.markdown.link : statusColor();
+  const ciAttributes = () => over() ? TextAttributes.UNDERLINE : undefined;
+  return _$createComponent(Show, {
+    get when() {
+      return state() !== "none";
+    },
+    get fallback() {
+      return (() => {
+        var _el$63 = _$createElement("text");
+        _$insertNode(_el$63, _$createTextNode(`No checks reported`));
+        _$effect(_$p => _$setProp(_el$63, "fg", props.theme.text.muted, _$p));
+        return _el$63;
+      })();
+    },
+    get children() {
+      var _el$40 = _$createElement("box"),
+        _el$41 = _$createElement("box"),
+        _el$42 = _$createElement("text"),
+        _el$43 = _$createTextNode(`CI `),
+        _el$46 = _$createElement("box"),
+        _el$47 = _$createElement("text"),
+        _el$53 = _$createElement("text"),
+        _el$55 = _$createElement("box"),
+        _el$56 = _$createElement("text"),
+        _el$58 = _$createElement("text");
+      _$insertNode(_el$40, _el$41);
+      _$insertNode(_el$40, _el$46);
+      _$insertNode(_el$40, _el$55);
+      _$setProp(_el$40, "flexDirection", "column");
+      _$insertNode(_el$41, _el$42);
+      _$setProp(_el$41, "flexDirection", "row");
+      _$setProp(_el$41, "flexWrap", "wrap");
+      _$setProp(_el$41, "onMouseOver", () => setOver(true));
+      _$setProp(_el$41, "onMouseOut", () => setOver(false));
+      _$setProp(_el$41, "onMouseUp", event => {
+        if (event.button !== 0) {
+          return;
+        }
+        event.stopPropagation();
+        props.onPreviewChecks("all");
+      });
+      _$insertNode(_el$42, _el$43);
+      _$insert(_el$41, _$createComponent(Show, {
+        get when() {
+          return state() === "running";
+        },
+        get fallback() {
+          return (() => {
+            var _el$65 = _$createElement("text");
+            _$insert(_el$65, () => state() === "failing" ? "✗ failing" : "✓ passing");
+            _$effect(_p$ => {
+              var _v$22 = statusFg(),
+                _v$23 = ciAttributes();
+              _v$22 !== _p$.e && (_p$.e = _$setProp(_el$65, "fg", _v$22, _p$.e));
+              _v$23 !== _p$.t && (_p$.t = _$setProp(_el$65, "attributes", _v$23, _p$.t));
+              return _p$;
+            }, {
+              e: undefined,
+              t: undefined
+            });
+            return _el$65;
+          })();
+        },
+        get children() {
+          var _el$45 = _$createElement("text");
+          _$insert(_el$45, () => `${SPINNER_FRAMES[tick() % SPINNER_FRAMES.length]} running`);
+          _$effect(_p$ => {
+            var _v$14 = statusFg(),
+              _v$15 = ciAttributes();
+            _v$14 !== _p$.e && (_p$.e = _$setProp(_el$45, "fg", _v$14, _p$.e));
+            _v$15 !== _p$.t && (_p$.t = _$setProp(_el$45, "attributes", _v$15, _p$.t));
+            return _p$;
+          }, {
+            e: undefined,
+            t: undefined
+          });
+          return _el$45;
+        }
+      }), null);
+      _$insertNode(_el$46, _el$47);
+      _$insertNode(_el$46, _el$53);
+      _$use(renderable => {
+        track = renderable;
+        measureTrack();
+        renderable.on("resize", measureTrack);
+      }, _el$46);
+      _$setProp(_el$46, "flexDirection", "row");
+      _$setProp(_el$46, "flexWrap", "no-wrap");
+      _$setProp(_el$46, "width", "100%");
+      _$insertNode(_el$47, _$createTextNode(`[`));
+      _$setProp(_el$47, "flexShrink", 0);
+      _$insert(_el$46, _$createComponent(Show, {
+        get when() {
+          return cellsFor("passed") > 0;
+        },
+        get children() {
+          var _el$49 = _$createElement("text");
+          _$setProp(_el$49, "flexShrink", 0);
+          _$insert(_el$49, () => CI_BAR_GLYPHS.passed.repeat(cellsFor("passed")));
+          _$effect(_$p => _$setProp(_el$49, "fg", toneColor(props.theme, "success"), _$p));
+          return _el$49;
+        }
+      }), _el$53);
+      _$insert(_el$46, _$createComponent(Show, {
+        get when() {
+          return cellsFor("failed") > 0;
+        },
+        get children() {
+          var _el$50 = _$createElement("text");
+          _$setProp(_el$50, "flexShrink", 0);
+          _$insert(_el$50, () => CI_BAR_GLYPHS.failed.repeat(cellsFor("failed")));
+          _$effect(_$p => _$setProp(_el$50, "fg", toneColor(props.theme, "error"), _$p));
+          return _el$50;
+        }
+      }), _el$53);
+      _$insert(_el$46, _$createComponent(Show, {
+        get when() {
+          return cellsFor("pending") > 0;
+        },
+        get children() {
+          var _el$51 = _$createElement("text");
+          _$setProp(_el$51, "flexShrink", 0);
+          _$insert(_el$51, () => CI_BAR_GLYPHS.pending.repeat(cellsFor("pending")));
+          _$effect(_$p => _$setProp(_el$51, "fg", pendingPulseColor(props.theme, tick()), _$p));
+          return _el$51;
+        }
+      }), _el$53);
+      _$insert(_el$46, _$createComponent(Show, {
+        get when() {
+          return cellsFor("skipped") > 0;
+        },
+        get children() {
+          var _el$52 = _$createElement("text");
+          _$setProp(_el$52, "flexShrink", 0);
+          _$insert(_el$52, () => CI_BAR_GLYPHS.skipped.repeat(cellsFor("skipped")));
+          _$effect(_$p => _$setProp(_el$52, "fg", props.theme.text.muted, _$p));
+          return _el$52;
+        }
+      }), _el$53);
+      _$insertNode(_el$53, _$createTextNode(`]`));
+      _$setProp(_el$53, "flexShrink", 0);
+      _$insertNode(_el$55, _el$56);
+      _$insertNode(_el$55, _el$58);
+      _$setProp(_el$55, "flexDirection", "row");
+      _$setProp(_el$55, "flexWrap", "wrap");
+      _$insert(_el$55, _$createComponent(CountTarget, {
+        get label() {
+          return `✓ ${props.counts.passed}`;
+        },
+        get theme() {
+          return props.theme;
+        },
+        get fg() {
+          return toneColor(props.theme, "success");
+        },
+        onPress: () => props.onPreviewChecks("passed")
+      }), _el$56);
+      _$insertNode(_el$56, _$createTextNode(`  `));
+      _$setProp(_el$56, "flexShrink", 0);
+      _$insert(_el$55, _$createComponent(CountTarget, {
+        get label() {
+          return `✗ ${props.counts.failed}`;
+        },
+        get theme() {
+          return props.theme;
+        },
+        get fg() {
+          return toneColor(props.theme, "error");
+        },
+        onPress: () => props.onPreviewChecks("failed")
+      }), _el$58);
+      _$insertNode(_el$58, _$createTextNode(`  `));
+      _$setProp(_el$58, "flexShrink", 0);
+      _$insert(_el$55, _$createComponent(CountTarget, {
+        get label() {
+          return `◌ ${props.counts.pending}`;
+        },
+        get theme() {
+          return props.theme;
+        },
+        get fg() {
+          return toneColor(props.theme, "warning");
+        },
+        onPress: () => props.onPreviewChecks("pending")
+      }), null);
+      _$insert(_el$55, _$createComponent(Show, {
+        get when() {
+          return props.counts.skipped > 0;
+        },
+        get children() {
+          return [(() => {
+            var _el$60 = _$createElement("text");
+            _$insertNode(_el$60, _$createTextNode(`  `));
+            _$setProp(_el$60, "flexShrink", 0);
+            _$effect(_$p => _$setProp(_el$60, "fg", props.theme.text.muted, _$p));
+            return _el$60;
+          })(), _$createComponent(CountTarget, {
+            get label() {
+              return `⊘ ${props.counts.skipped} skipped`;
+            },
+            get theme() {
+              return props.theme;
+            },
+            get fg() {
+              return props.theme.text.muted;
+            },
+            onPress: () => props.onPreviewChecks("skipped")
+          })];
+        }
+      }), null);
+      _$insert(_el$40, _$createComponent(Show, {
+        get when() {
+          return props.failedChecks.length > 0;
+        },
+        get children() {
+          var _el$62 = _$createElement("box");
+          _$setProp(_el$62, "flexDirection", "column");
+          _$insert(_el$62, _$createComponent(For, {
+            get each() {
+              return props.failedChecks.slice(0, FAILED_NAMES_LIMIT);
+            },
+            children: check => _$createComponent(FailedNameRow, {
+              get label() {
+                return `✗ ${checkNameOf(check)}`;
+              },
+              tone: "error",
+              get theme() {
+                return props.theme;
+              },
+              onPress: () => props.onPreviewChecks("failed")
+            })
+          }), null);
+          _$insert(_el$62, _$createComponent(Show, {
+            get when() {
+              return props.failedChecks.length > FAILED_NAMES_LIMIT;
+            },
+            get children() {
+              return _$createComponent(FailedNameRow, {
+                get label() {
+                  return `+${props.failedChecks.length - FAILED_NAMES_LIMIT} more failed`;
+                },
+                tone: "muted",
+                get theme() {
+                  return props.theme;
+                },
+                onPress: () => props.onPreviewChecks("failed")
+              });
+            }
+          }), null);
+          return _el$62;
+        }
+      }), null);
+      _$effect(_p$ => {
+        var _v$16 = ciLabelColor(),
+          _v$17 = ciAttributes(),
+          _v$18 = props.theme.text.muted,
+          _v$19 = props.theme.text.muted,
+          _v$20 = props.theme.text.muted,
+          _v$21 = props.theme.text.muted;
+        _v$16 !== _p$.e && (_p$.e = _$setProp(_el$42, "fg", _v$16, _p$.e));
+        _v$17 !== _p$.t && (_p$.t = _$setProp(_el$42, "attributes", _v$17, _p$.t));
+        _v$18 !== _p$.a && (_p$.a = _$setProp(_el$47, "fg", _v$18, _p$.a));
+        _v$19 !== _p$.o && (_p$.o = _$setProp(_el$53, "fg", _v$19, _p$.o));
+        _v$20 !== _p$.i && (_p$.i = _$setProp(_el$56, "fg", _v$20, _p$.i));
+        _v$21 !== _p$.n && (_p$.n = _$setProp(_el$58, "fg", _v$21, _p$.n));
+        return _p$;
+      }, {
+        e: undefined,
+        t: undefined,
+        a: undefined,
+        o: undefined,
+        i: undefined,
+        n: undefined
+      });
+      return _el$40;
+    }
+  });
+}
 function PrCard(props) {
   // One memoized summary per card: the merge, review, and checks lines share it.
   const summary = createMemo(() => summarize(props.pr));
+  const unresolvedLowerBound = () => props.pr.preview.threads.length < props.pr.preview.totals.threads;
+  const unresolvedTone = () => props.pr.unresolvedThreads > 0 || unresolvedLowerBound() ? "warning" : "success";
   return [(() => {
-    var _el$38 = _$createElement("box"),
-      _el$39 = _$createElement("box"),
-      _el$40 = _$createElement("text"),
-      _el$41 = _$createElement("a"),
-      _el$42 = _$createElement("u"),
-      _el$43 = _$createElement("b"),
-      _el$44 = _$createTextNode(`#`),
-      _el$45 = _$createElement("text"),
-      _el$46 = _$createElement("text"),
-      _el$47 = _$createTextNode(` -> `);
-    _$insertNode(_el$38, _el$39);
-    _$insertNode(_el$38, _el$46);
-    _$insertNode(_el$39, _el$40);
-    _$insertNode(_el$39, _el$45);
-    _$setProp(_el$39, "flexDirection", "row");
-    _$setProp(_el$39, "gap", 1);
-    _$insertNode(_el$40, _el$41);
-    _$setProp(_el$40, "flexShrink", 0);
-    _$setProp(_el$40, "onMouseUp", event => {
+    var _el$66 = _$createElement("box"),
+      _el$67 = _$createElement("box"),
+      _el$68 = _$createElement("text"),
+      _el$70 = _$createElement("text"),
+      _el$71 = _$createElement("a"),
+      _el$72 = _$createElement("u"),
+      _el$73 = _$createElement("b"),
+      _el$74 = _$createTextNode(`#`),
+      _el$75 = _$createElement("text"),
+      _el$76 = _$createElement("text"),
+      _el$77 = _$createTextNode(` -> `);
+    _$insertNode(_el$66, _el$67);
+    _$insertNode(_el$66, _el$76);
+    _$insertNode(_el$67, _el$68);
+    _$insertNode(_el$67, _el$70);
+    _$insertNode(_el$67, _el$75);
+    _$setProp(_el$67, "flexDirection", "row");
+    _$setProp(_el$67, "gap", 1);
+    _$insertNode(_el$68, _$createTextNode(`●`));
+    _$setProp(_el$68, "flexShrink", 0);
+    _$insertNode(_el$70, _el$71);
+    _$setProp(_el$70, "flexShrink", 0);
+    _$setProp(_el$70, "onMouseUp", event => {
       if (event.button !== 0) {
         return;
       }
       event.stopPropagation();
       void props.onOpen();
     });
-    _$insertNode(_el$41, _el$42);
-    _$insertNode(_el$42, _el$43);
-    _$insertNode(_el$43, _el$44);
-    _$insert(_el$43, () => props.pr.number, null);
-    _$setProp(_el$45, "flexShrink", 1);
-    _$insert(_el$45, () => clean(props.pr.title));
-    _$insertNode(_el$46, _el$47);
-    _$insert(_el$46, () => clean(props.pr.headRefName), _el$47);
-    _$insert(_el$46, () => clean(props.pr.baseRefName), null);
+    _$insertNode(_el$71, _el$72);
+    _$insertNode(_el$72, _el$73);
+    _$insertNode(_el$73, _el$74);
+    _$insert(_el$73, () => props.pr.number, null);
+    _$setProp(_el$75, "flexShrink", 1);
+    _$insert(_el$75, () => clean(props.pr.title));
+    _$insertNode(_el$76, _el$77);
+    _$insert(_el$76, () => clean(props.pr.headRefName), _el$77);
+    _$insert(_el$76, () => clean(props.pr.baseRefName), null);
+    _$insert(_el$66, _$createComponent(Show, {
+      get when() {
+        return props.pr.isDraft;
+      },
+      get children() {
+        var _el$80 = _$createElement("text"),
+          _el$81 = _$createElement("b");
+        _$insertNode(_el$80, _el$81);
+        _$insertNode(_el$81, _$createTextNode(`Draft`));
+        _$effect(_$p => _$setProp(_el$80, "fg", toneColor(props.theme, "warning"), _$p));
+        return _el$80;
+      }
+    }), null);
     _$effect(_p$ => {
-      var _v$12 = props.theme.markdown.link,
-        _v$13 = props.pr.url,
-        _v$14 = props.theme.text.base,
-        _v$15 = props.theme.text.muted;
-      _v$12 !== _p$.e && (_p$.e = _$setProp(_el$40, "fg", _v$12, _p$.e));
-      _v$13 !== _p$.t && (_p$.t = _$setProp(_el$41, "href", _v$13, _p$.t));
-      _v$14 !== _p$.a && (_p$.a = _$setProp(_el$45, "fg", _v$14, _p$.a));
-      _v$15 !== _p$.o && (_p$.o = _$setProp(_el$46, "fg", _v$15, _p$.o));
+      var _v$24 = toneColor(props.theme, props.pr.isDraft ? "warning" : "success"),
+        _v$25 = props.theme.markdown.link,
+        _v$26 = props.pr.url,
+        _v$27 = props.theme.text.base,
+        _v$28 = props.theme.text.muted;
+      _v$24 !== _p$.e && (_p$.e = _$setProp(_el$68, "fg", _v$24, _p$.e));
+      _v$25 !== _p$.t && (_p$.t = _$setProp(_el$70, "fg", _v$25, _p$.t));
+      _v$26 !== _p$.a && (_p$.a = _$setProp(_el$71, "href", _v$26, _p$.a));
+      _v$27 !== _p$.o && (_p$.o = _$setProp(_el$75, "fg", _v$27, _p$.o));
+      _v$28 !== _p$.i && (_p$.i = _$setProp(_el$76, "fg", _v$28, _p$.i));
       return _p$;
     }, {
       e: undefined,
       t: undefined,
       a: undefined,
-      o: undefined
+      o: undefined,
+      i: undefined
     });
-    return _el$38;
+    return _el$66;
   })(), (() => {
-    var _el$50 = _$createElement("box"),
-      _el$51 = _$createElement("text"),
-      _el$52 = _$createElement("text"),
-      _el$53 = _$createTextNode(`Review: `),
-      _el$54 = _$createElement("text"),
-      _el$55 = _$createElement("b");
-    _$insertNode(_el$50, _el$51);
-    _$insertNode(_el$50, _el$52);
-    _$insertNode(_el$50, _el$54);
-    _$insert(_el$51, () => summary().lifecycle);
-    _$insertNode(_el$52, _el$53);
-    _$insert(_el$52, () => summary().review, null);
-    _$insertNode(_el$54, _el$55);
-    _$insert(_el$55, () => summary().merge);
-    _$insert(_el$50, (() => {
-      var _c$2 = _$memo(() => summary().checks.passed + summary().checks.failed + summary().checks.pending + summary().checks.skipped === 0);
-      return () => _c$2() ? (() => {
-        var _el$69 = _$createElement("text");
-        _$insert(_el$69, () => checksLineOf(summary().checks));
-        _$effect(_$p => _$setProp(_el$69, "fg", props.theme.text.muted, _$p));
-        return _el$69;
-      })() : (() => {
-        var _el$70 = _$createElement("box"),
-          _el$71 = _$createElement("text"),
-          _el$73 = _$createElement("text"),
-          _el$75 = _$createElement("text");
-        _$insertNode(_el$70, _el$71);
-        _$insertNode(_el$70, _el$73);
-        _$insertNode(_el$70, _el$75);
-        _$setProp(_el$70, "flexDirection", "row");
-        _$setProp(_el$70, "flexWrap", "wrap");
-        _$insert(_el$70, _$createComponent(CountTarget, {
-          label: "Checks:",
-          get theme() {
-            return props.theme;
-          },
-          onPress: () => props.onPreviewChecks("all")
-        }), _el$71);
-        _$insertNode(_el$71, _$createTextNode(` `));
-        _$setProp(_el$71, "flexShrink", 0);
-        _$insert(_el$70, _$createComponent(CountTarget, {
-          get label() {
-            return `${summary().checks.passed} passed`;
-          },
-          get theme() {
-            return props.theme;
-          },
-          onPress: () => props.onPreviewChecks("passed")
-        }), _el$73);
-        _$insertNode(_el$73, _$createTextNode(` / `));
-        _$setProp(_el$73, "flexShrink", 0);
-        _$insert(_el$70, _$createComponent(CountTarget, {
-          get label() {
-            return `${summary().checks.failed} failed`;
-          },
-          get theme() {
-            return props.theme;
-          },
-          get fg() {
-            return _$memo(() => summary().checks.failed > 0)() ? props.theme.text.feedback.warning.base : undefined;
-          },
-          onPress: () => props.onPreviewChecks("failed")
-        }), _el$75);
-        _$insertNode(_el$75, _$createTextNode(` / `));
-        _$setProp(_el$75, "flexShrink", 0);
-        _$insert(_el$70, _$createComponent(CountTarget, {
-          get label() {
-            return `${summary().checks.pending} pending`;
-          },
-          get theme() {
-            return props.theme;
-          },
-          onPress: () => props.onPreviewChecks("pending")
-        }), null);
-        _$insert(_el$70, (() => {
-          var _c$4 = _$memo(() => summary().checks.skipped > 0);
-          return () => _c$4() ? [(() => {
-            var _el$77 = _$createElement("text");
-            _$insertNode(_el$77, _$createTextNode(` / `));
-            _$setProp(_el$77, "flexShrink", 0);
-            _$effect(_$p => _$setProp(_el$77, "fg", props.theme.text.muted, _$p));
-            return _el$77;
-          })(), _$createComponent(CountTarget, {
-            get label() {
-              return `${summary().checks.skipped} skipped`;
-            },
-            get theme() {
-              return props.theme;
-            },
-            onPress: () => props.onPreviewChecks("skipped")
-          })] : null;
-        })(), null);
-        _$effect(_p$ => {
-          var _v$23 = props.theme.text.muted,
-            _v$24 = props.theme.text.muted,
-            _v$25 = props.theme.text.muted;
-          _v$23 !== _p$.e && (_p$.e = _$setProp(_el$71, "fg", _v$23, _p$.e));
-          _v$24 !== _p$.t && (_p$.t = _$setProp(_el$73, "fg", _v$24, _p$.t));
-          _v$25 !== _p$.a && (_p$.a = _$setProp(_el$75, "fg", _v$25, _p$.a));
-          return _p$;
-        }, {
-          e: undefined,
-          t: undefined,
-          a: undefined
-        });
-        return _el$70;
-      })();
-    })(), null);
+    var _el$83 = _$createElement("box"),
+      _el$84 = _$createElement("box"),
+      _el$85 = _$createElement("text"),
+      _el$87 = _$createElement("text"),
+      _el$88 = _$createElement("text"),
+      _el$89 = _$createElement("b");
+    _$insertNode(_el$83, _el$84);
+    _$insertNode(_el$83, _el$88);
+    _$insertNode(_el$84, _el$85);
+    _$insertNode(_el$84, _el$87);
+    _$setProp(_el$84, "flexDirection", "row");
+    _$setProp(_el$84, "flexWrap", "wrap");
+    _$insertNode(_el$85, _$createTextNode(`Review: `));
+    _$insert(_el$87, () => summary().review);
+    _$insertNode(_el$88, _el$89);
+    _$insert(_el$89, () => summary().merge);
+    _$insert(_el$83, _$createComponent(CiBlock, {
+      get counts() {
+        return summary().checks;
+      },
+      get failedChecks() {
+        return checksByStatus(props.pr.statusCheckRollup).failed;
+      },
+      get theme() {
+        return props.theme;
+      },
+      get onPreviewChecks() {
+        return props.onPreviewChecks;
+      }
+    }), null);
     _$effect(_p$ => {
-      var _v$16 = toneColor(props.theme, lifecycleTone(props.pr.state)),
-        _v$17 = props.theme.text.muted,
-        _v$18 = toneColor(props.theme, MERGE_TONE[summary().merge]);
-      _v$16 !== _p$.e && (_p$.e = _$setProp(_el$51, "fg", _v$16, _p$.e));
-      _v$17 !== _p$.t && (_p$.t = _$setProp(_el$52, "fg", _v$17, _p$.t));
-      _v$18 !== _p$.a && (_p$.a = _$setProp(_el$54, "fg", _v$18, _p$.a));
+      var _v$29 = props.theme.text.muted,
+        _v$30 = toneColor(props.theme, REVIEW_TONE[props.pr.reviewDecision]),
+        _v$31 = toneColor(props.theme, MERGE_TONE[summary().merge]);
+      _v$29 !== _p$.e && (_p$.e = _$setProp(_el$85, "fg", _v$29, _p$.e));
+      _v$30 !== _p$.t && (_p$.t = _$setProp(_el$87, "fg", _v$30, _p$.t));
+      _v$31 !== _p$.a && (_p$.a = _$setProp(_el$88, "fg", _v$31, _p$.a));
       return _p$;
     }, {
       e: undefined,
       t: undefined,
       a: undefined
     });
-    return _el$50;
+    return _el$83;
   })(), (() => {
-    var _el$56 = _$createElement("box"),
-      _el$57 = _$createElement("text"),
-      _el$58 = _$createTextNode(`+`),
-      _el$59 = _$createTextNode(` / -`),
-      _el$60 = _$createTextNode(` / `),
-      _el$62 = _$createTextNode(` files`),
-      _el$63 = _$createElement("box"),
-      _el$64 = _$createElement("text"),
-      _el$66 = _$createElement("text"),
-      _el$67 = _$createTextNode(`Updated `),
-      _el$68 = _$createElement("text");
-    _$insertNode(_el$56, _el$57);
-    _$insertNode(_el$56, _el$63);
-    _$insertNode(_el$56, _el$66);
-    _$insertNode(_el$56, _el$68);
-    _$insertNode(_el$57, _el$58);
-    _$insertNode(_el$57, _el$59);
-    _$insertNode(_el$57, _el$60);
-    _$insertNode(_el$57, _el$62);
-    _$insert(_el$57, () => props.pr.additions.toLocaleString(), _el$59);
-    _$insert(_el$57, () => props.pr.deletions.toLocaleString(), _el$60);
-    _$insert(_el$57, () => props.pr.changedFiles, _el$62);
-    _$insertNode(_el$63, _el$64);
-    _$setProp(_el$63, "flexDirection", "row");
-    _$setProp(_el$63, "flexWrap", "wrap");
-    _$insert(_el$63, _$createComponent(CountTarget, {
+    var _el$90 = _$createElement("box"),
+      _el$91 = _$createElement("text"),
+      _el$92 = _$createTextNode(`+`),
+      _el$93 = _$createTextNode(` / -`),
+      _el$94 = _$createTextNode(` / `),
+      _el$96 = _$createTextNode(` files`),
+      _el$97 = _$createElement("box"),
+      _el$98 = _$createElement("text"),
+      _el$100 = _$createElement("text"),
+      _el$101 = _$createTextNode(`Updated `),
+      _el$102 = _$createElement("text");
+    _$insertNode(_el$90, _el$91);
+    _$insertNode(_el$90, _el$97);
+    _$insertNode(_el$90, _el$100);
+    _$insertNode(_el$90, _el$102);
+    _$insertNode(_el$91, _el$92);
+    _$insertNode(_el$91, _el$93);
+    _$insertNode(_el$91, _el$94);
+    _$insertNode(_el$91, _el$96);
+    _$insert(_el$91, () => props.pr.additions.toLocaleString(), _el$93);
+    _$insert(_el$91, () => props.pr.deletions.toLocaleString(), _el$94);
+    _$insert(_el$91, () => props.pr.changedFiles, _el$96);
+    _$insertNode(_el$97, _el$98);
+    _$setProp(_el$97, "flexDirection", "row");
+    _$setProp(_el$97, "flexWrap", "wrap");
+    _$insert(_el$97, _$createComponent(CountTarget, {
       get label() {
         return unresolvedCountLabel(props.pr);
       },
       get theme() {
         return props.theme;
       },
+      get fg() {
+        return toneColor(props.theme, unresolvedTone());
+      },
       onPress: () => props.onPreview("unresolved")
-    }), _el$64);
-    _$insertNode(_el$64, _$createTextNode(` / `));
-    _$setProp(_el$64, "flexShrink", 0);
-    _$insert(_el$63, _$createComponent(CountTarget, {
+    }), _el$98);
+    _$insertNode(_el$98, _$createTextNode(` / `));
+    _$setProp(_el$98, "flexShrink", 0);
+    _$insert(_el$97, _$createComponent(CountTarget, {
       get label() {
-        return `${props.pr.totalComments} total comments`;
+        return `${props.pr.preview.totals.threads} threads`;
       },
       get theme() {
         return props.theme;
       },
-      onPress: () => props.onPreview("all")
+      onPress: () => props.onPreview("threads")
     }), null);
-    _$insertNode(_el$66, _el$67);
-    _$insert(_el$66, () => ageOf(props.pr.updatedAt, props.now), null);
-    _$insert(_el$68, (() => {
-      var _c$3 = _$memo(() => !!props.loading);
-      return () => _c$3() ? "Refreshing..." : `Checked ${ageOf(props.fetchedAt, props.now)}`;
+    _$insertNode(_el$100, _el$101);
+    _$insert(_el$100, () => ageOf(props.pr.updatedAt, props.now), null);
+    _$insert(_el$102, (() => {
+      var _c$2 = _$memo(() => !!props.loading);
+      return () => _c$2() ? "Refreshing..." : `Checked ${ageOf(props.fetchedAt, props.now)}`;
     })());
     _$effect(_p$ => {
-      var _v$19 = props.theme.text.base,
-        _v$20 = props.theme.text.muted,
-        _v$21 = props.theme.text.muted,
-        _v$22 = props.theme.text.muted;
-      _v$19 !== _p$.e && (_p$.e = _$setProp(_el$57, "fg", _v$19, _p$.e));
-      _v$20 !== _p$.t && (_p$.t = _$setProp(_el$64, "fg", _v$20, _p$.t));
-      _v$21 !== _p$.a && (_p$.a = _$setProp(_el$66, "fg", _v$21, _p$.a));
-      _v$22 !== _p$.o && (_p$.o = _$setProp(_el$68, "fg", _v$22, _p$.o));
+      var _v$32 = props.theme.text.base,
+        _v$33 = props.theme.text.muted,
+        _v$34 = props.theme.text.muted,
+        _v$35 = props.theme.text.muted;
+      _v$32 !== _p$.e && (_p$.e = _$setProp(_el$91, "fg", _v$32, _p$.e));
+      _v$33 !== _p$.t && (_p$.t = _$setProp(_el$98, "fg", _v$33, _p$.t));
+      _v$34 !== _p$.a && (_p$.a = _$setProp(_el$100, "fg", _v$34, _p$.a));
+      _v$35 !== _p$.o && (_p$.o = _$setProp(_el$102, "fg", _v$35, _p$.o));
       return _p$;
     }, {
       e: undefined,
@@ -736,7 +1040,7 @@ function PrCard(props) {
       a: undefined,
       o: undefined
     });
-    return _el$56;
+    return _el$90;
   })()];
 }
 export default Plugin.define({
@@ -1060,31 +1364,31 @@ export default Plugin.define({
       });
       // A stable root keeps the slot mounted while the first lookup is in flight.
       return (() => {
-        var _el$79 = _$createElement("box"),
-          _el$80 = _$createElement("box"),
-          _el$81 = _$createElement("text"),
-          _el$82 = _$createElement("text"),
-          _el$83 = _$createElement("b");
-        _$insertNode(_el$79, _el$80);
-        _$setProp(_el$79, "gap", 1);
-        _$setProp(_el$79, "flexShrink", 0);
-        _$insertNode(_el$80, _el$81);
-        _$insertNode(_el$80, _el$82);
-        _$setProp(_el$80, "flexDirection", "row");
-        _$setProp(_el$80, "gap", 1);
-        _$setProp(_el$80, "onMouseDown", event => {
+        var _el$103 = _$createElement("box"),
+          _el$104 = _$createElement("box"),
+          _el$105 = _$createElement("text"),
+          _el$106 = _$createElement("text"),
+          _el$107 = _$createElement("b");
+        _$insertNode(_el$103, _el$104);
+        _$setProp(_el$103, "gap", 1);
+        _$setProp(_el$103, "flexShrink", 0);
+        _$insertNode(_el$104, _el$105);
+        _$insertNode(_el$104, _el$106);
+        _$setProp(_el$104, "flexDirection", "row");
+        _$setProp(_el$104, "gap", 1);
+        _$setProp(_el$104, "onMouseDown", event => {
           if (event.button !== 0) {
             return;
           }
           event.stopPropagation();
           setExpanded(value => !value);
         });
-        _$insert(_el$81, () => expanded() ? "▼" : "▶");
-        _$insertNode(_el$82, _el$83);
-        _$insertNode(_el$83, _$createTextNode(`Pull Request`));
-        _$insert(_el$79, (() => {
-          var _c$5 = _$memo(() => !!expanded());
-          return () => _c$5() ? [_$createComponent(Show, {
+        _$insert(_el$105, () => expanded() ? "▼" : "▶");
+        _$insertNode(_el$106, _el$107);
+        _$insertNode(_el$107, _$createTextNode(`Pull Request`));
+        _$insert(_el$103, (() => {
+          var _c$3 = _$memo(() => !!expanded());
+          return () => _c$3() ? [_$createComponent(Show, {
             get when() {
               return pr();
             },
@@ -1113,31 +1417,31 @@ export default Plugin.define({
               return noActivePR();
             },
             get children() {
-              var _el$85 = _$createElement("text");
-              _$insertNode(_el$85, _$createTextNode(`No active pull request`));
-              _$effect(_$p => _$setProp(_el$85, "fg", theme().text.muted, _$p));
-              return _el$85;
+              var _el$109 = _$createElement("text");
+              _$insertNode(_el$109, _$createTextNode(`No active pull request`));
+              _$effect(_$p => _$setProp(_el$109, "fg", theme().text.muted, _$p));
+              return _el$109;
             }
           }), _$createComponent(Show, {
             get when() {
               return state().error;
             },
             get children() {
-              var _el$87 = _$createElement("text");
-              _$insert(_el$87, errorText);
-              _$effect(_$p => _$setProp(_el$87, "fg", theme().text.feedback.warning.base, _$p));
-              return _el$87;
+              var _el$111 = _$createElement("text");
+              _$insert(_el$111, errorText);
+              _$effect(_$p => _$setProp(_el$111, "fg", theme().text.feedback.warning.base, _$p));
+              return _el$111;
             }
           }), _$createComponent(Show, {
             get when() {
               return rerunAction() !== "hidden" || Boolean(pr());
             },
             get children() {
-              var _el$88 = _$createElement("box");
-              _$setProp(_el$88, "flexDirection", "row");
-              _$setProp(_el$88, "gap", 1);
-              _$setProp(_el$88, "flexWrap", "wrap");
-              _$insert(_el$88, _$createComponent(Show, {
+              var _el$112 = _$createElement("box");
+              _$setProp(_el$112, "flexDirection", "row");
+              _$setProp(_el$112, "gap", 1);
+              _$setProp(_el$112, "flexWrap", "wrap");
+              _$insert(_el$112, _$createComponent(Show, {
                 get when() {
                   return rerunAction() !== "hidden";
                 },
@@ -1154,7 +1458,7 @@ export default Plugin.define({
                   });
                 }
               }), null);
-              _$insert(_el$88, _$createComponent(Show, {
+              _$insert(_el$112, _$createComponent(Show, {
                 get when() {
                   return pr();
                 },
@@ -1174,24 +1478,24 @@ export default Plugin.define({
                   })];
                 }
               }), null);
-              return _el$88;
+              return _el$112;
             }
           })] : null;
         })(), null);
         _$effect(_p$ => {
-          var _v$26 = sidebarVisible(),
-            _v$27 = theme().text.base,
-            _v$28 = theme().text.base;
-          _v$26 !== _p$.e && (_p$.e = _$setProp(_el$79, "visible", _v$26, _p$.e));
-          _v$27 !== _p$.t && (_p$.t = _$setProp(_el$81, "fg", _v$27, _p$.t));
-          _v$28 !== _p$.a && (_p$.a = _$setProp(_el$82, "fg", _v$28, _p$.a));
+          var _v$36 = sidebarVisible(),
+            _v$37 = theme().text.base,
+            _v$38 = theme().text.base;
+          _v$36 !== _p$.e && (_p$.e = _$setProp(_el$103, "visible", _v$36, _p$.e));
+          _v$37 !== _p$.t && (_p$.t = _$setProp(_el$105, "fg", _v$37, _p$.t));
+          _v$38 !== _p$.a && (_p$.a = _$setProp(_el$106, "fg", _v$38, _p$.a));
           return _p$;
         }, {
           e: undefined,
           t: undefined,
           a: undefined
         });
-        return _el$79;
+        return _el$103;
       })();
     }
     context.ui.slot({
