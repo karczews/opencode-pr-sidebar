@@ -12,7 +12,7 @@ your authenticated GitHub CLI, and makes no model calls; only the explicitly con
 `Rerun` action can change GitHub Actions state. The full behavior contract lives
 in [`openspec/specs/pr-sidebar/spec.md`](openspec/specs/pr-sidebar/spec.md).
 
-![Pull request card demo](docs/assets/card.gif)
+https://github.com/user-attachments/assets/dc4a282a-af98-4268-809c-7711f306fd5b
 
 ## Requirements
 
