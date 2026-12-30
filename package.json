@@ -21,7 +21,7 @@
 	"bugs": {
 		"url": "https://github.com/karczews/opencode-pr-sidebar/issues"
 	},
-	"license": "MIT",
+	"license": "LicenseRef-MITNC-1.1",
 	"repository": {
 		"type": "git",
 		"url": "git+https://github.com/karczews/opencode-pr-sidebar.git"
