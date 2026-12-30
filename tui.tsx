@@ -44,6 +44,10 @@ import {
 	createMonitor,
 	FAILED_NAMES_LIMIT,
 	MERGE_TONE,
+	mergeActionState,
+	type MergeGuard,
+	mergePullRequest,
+	mergeStateSignature,
 	type Monitor,
 	openBrowser,
 	type PreviewMode,
@@ -771,6 +775,7 @@ export default Plugin.define({
 		});
 		const [expanded, setExpanded] = createSignal(true);
 		const [rerunGuards, setRerunGuards] = createSignal<Record<string, RerunGuard>>({});
+		const [mergeGuards, setMergeGuards] = createSignal<Record<string, MergeGuard>>({});
 		const [rerunClock, setRerunClock] = createSignal(0);
 		const rerunTimers = new Map<string, ReturnType<typeof setTimeout>>();
 		let monitor: Monitor | undefined;
@@ -826,7 +831,7 @@ export default Plugin.define({
 			}
 		}
 
-		const rerunKeyOf = (value: Pick<PullRequest, "url">) => `${directory()}\0${value.url}`;
+		const prKeyOf = (value: Pick<PullRequest, "url">) => `${directory()}\0${value.url}`;
 		const clearRerunTimer = (prKey: string) => {
 			const timer = rerunTimers.get(prKey);
 			if (timer !== undefined) {
@@ -854,7 +859,7 @@ export default Plugin.define({
 		function rerunAction() {
 			rerunClock();
 			const value = pr();
-			const key = value ? rerunKeyOf(value) : "";
+			const key = value ? prKeyOf(value) : "";
 			return rerunActionState({
 				pr: value,
 				prKey: key,
@@ -958,7 +963,7 @@ export default Plugin.define({
 		}): PullRequest | "changed" | undefined => {
 			if (
 				!current ||
-				rerunKeyOf(current) !== targetKey ||
+				prKeyOf(current) !== targetKey ||
 				directory() !== targetDirectory ||
 				rerunAction() !== "enabled"
 			) {
@@ -983,7 +988,7 @@ export default Plugin.define({
 				return;
 			}
 			const targetDirectory = directory();
-			const targetKey = rerunKeyOf(value);
+			const targetKey = prKeyOf(value);
 			const baselineSignature = checksStateSignature(value.statusCheckRollup);
 			const baselineByRun = checksSignaturesForRuns(value, runIds);
 			const confirmed = await context.ui.dialog.confirm({
@@ -1009,6 +1014,124 @@ export default Plugin.define({
 				return;
 			}
 			await startRerun(current, targetDirectory, targetKey, baselineByRun);
+		}
+
+		// A fresh snapshot releases merge guards for any PR no longer displayed
+		// (merged/cleared or branch switch); a guard for the displayed PR stays
+		// until that PR leaves the card, so a click during the post-merge
+		// refresh cannot issue a second merge.
+		const publish = (value: Snapshot) => {
+			setState(value);
+			if (value.error !== "") {
+				return;
+			}
+			const key = value.pr ? `${value.directory ?? directory()}\0${value.pr.url}` : "";
+			setMergeGuards((guards) => {
+				let next: Record<string, MergeGuard> | undefined;
+				for (const guardKey of Object.keys(guards)) {
+					if (guardKey !== key) {
+						next ??= { ...guards };
+						delete next[guardKey];
+					}
+				}
+				return next ?? guards;
+			});
+		};
+
+		function mergeAction() {
+			const value = pr();
+			const key = value ? prKeyOf(value) : "";
+			return mergeActionState({
+				pr: value,
+				prKey: key,
+				guard: key ? mergeGuards()[key] : undefined,
+				stale: state().error !== "",
+			});
+		}
+
+		const releaseMergeGuard = (guard: MergeGuard) => {
+			setMergeGuards((guards) => {
+				if (guards[guard.prKey] !== guard) {
+					return guards;
+				}
+				const next = { ...guards };
+				delete next[guard.prKey];
+				return next;
+			});
+		};
+
+		async function startMerge(value: PullRequest, targetDirectory: string, targetKey: string) {
+			const guard: MergeGuard = { prKey: targetKey, inFlight: true };
+			setMergeGuards((guards) => ({ ...guards, [guard.prKey]: guard }));
+			try {
+				await mergePullRequest(value, targetDirectory, lifecycle.signal);
+				if (lifecycle.signal.aborted) {
+					return;
+				}
+				toast(`Merged PR #${value.number}`, "success");
+				monitor?.tick(true);
+			} catch {
+				if (lifecycle.signal.aborted) {
+					return;
+				}
+				toast(`Could not merge PR #${value.number}`, "error");
+				releaseMergeGuard(guard);
+			}
+		}
+
+		const currentMergeTarget = ({
+			current,
+			targetKey,
+			targetDirectory,
+			baselineSignature,
+		}: {
+			current: PullRequest | null;
+			targetKey: string;
+			targetDirectory: string;
+			baselineSignature: string;
+		}): PullRequest | "changed" | undefined => {
+			if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory) {
+				return undefined;
+			}
+			if (mergeStateSignature(current) !== baselineSignature) {
+				return "changed";
+			}
+			if (mergeAction() !== "enabled") {
+				return undefined;
+			}
+			return current;
+		};
+
+		async function merge() {
+			const value = pr();
+			if (!value || mergeAction() !== "enabled") {
+				return;
+			}
+			const targetDirectory = directory();
+			const targetKey = prKeyOf(value);
+			const baselineSignature = mergeStateSignature(value);
+			const confirmed = await context.ui.dialog.confirm({
+				title: "Merge pull request",
+				message: `Merge PR #${value.number} "${clean(value.title)}"?`,
+				label: { confirm: "Merge", cancel: "Cancel" },
+			});
+			if (confirmed !== true || lifecycle.signal.aborted) {
+				return;
+			}
+			const current = currentMergeTarget({
+				current: pr(),
+				targetKey,
+				targetDirectory,
+				baselineSignature,
+			});
+			if (current === "changed") {
+				toast("PR changed; confirm Merge again", "warning");
+				return;
+			}
+			if (!current) {
+				return;
+			}
+			await startMerge(current, targetDirectory, targetKey);
 		}
 
 		function openCommentPreview(mode: PreviewMode) {
@@ -1077,7 +1200,7 @@ export default Plugin.define({
 
 		function Card() {
 			onMount(() => {
-				monitor = createMonitor({ directory, publish: setState });
+				monitor = createMonitor({ directory, publish });
 				monitor.tick();
 				const timer = setInterval(() => {
 					monitor?.tick();
@@ -1132,7 +1255,9 @@ export default Plugin.define({
 							<Show when={state().error}>
 								<text fg={theme().text.feedback.warning.base}>{errorText()}</text>
 							</Show>
-							<Show when={rerunAction() !== "hidden" || Boolean(pr())}>
+							<Show
+								when={rerunAction() !== "hidden" || mergeAction() !== "hidden" || Boolean(pr())}
+							>
 								<box flexDirection="row" gap={1} flexWrap="wrap">
 									<Show when={rerunAction() !== "hidden"}>
 										<ActionButton
@@ -1145,6 +1270,14 @@ export default Plugin.define({
 									<Show when={pr()}>
 										<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
 										<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
+										<Show when={mergeAction() !== "hidden"}>
+											<ActionButton
+												label="Merge"
+												theme={theme()}
+												disabled={mergeAction() === "disabled"}
+												onPress={() => void merge()}
+											/>
+										</Show>
 									</Show>
 								</box>
 							</Show>

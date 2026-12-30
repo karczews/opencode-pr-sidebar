@@ -1541,6 +1541,40 @@ export function mergeLineOf(pr) {
     }
     return "Merge status unknown";
 }
+export function mergeActionState({ pr, prKey, guard, stale, }) {
+    if (!pr || mergeLineOf(pr) !== "Ready to merge") {
+        return "hidden";
+    }
+    const activeGuard = guard && guard.prKey === prKey ? guard : undefined;
+    if (stale || activeGuard?.inFlight) {
+        return "disabled";
+    }
+    return "enabled";
+}
+export function mergeStateSignature(pr) {
+    return JSON.stringify([
+        pr.state,
+        pr.isDraft,
+        pr.mergeStateStatus,
+        pr.mergeable,
+        pr.reviewDecision,
+        checksStateSignature(pr.statusCheckRollup),
+    ]);
+}
+export async function mergePullRequest(pr, directory, signal, execute = run) {
+    if (signal.aborted) {
+        return;
+    }
+    const context = prRepoContextOf(pr.url);
+    if (!context) {
+        throw new Error("Invalid pull request URL");
+    }
+    const repo = `${context.host}/${context.path}`;
+    await execute("gh", ["pr", "merge", String(pr.number), "--squash", "--repo", repo], {
+        cwd: directory,
+        signal,
+    });
+}
 // The record must cover every MergeLine, so adding a merge line forces a choice of tone.
 export const MERGE_TONE = {
     Merged: "success",

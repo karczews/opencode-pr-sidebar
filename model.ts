@@ -1955,6 +1955,73 @@ export function mergeLineOf(
 	return "Merge status unknown";
 }
 
+export type MergeGuard = {
+	prKey: string;
+	inFlight: boolean;
+};
+
+export type MergeActionState = "hidden" | "disabled" | "enabled";
+
+export function mergeActionState({
+	pr,
+	prKey,
+	guard,
+	stale,
+}: {
+	pr: Pick<
+		PullRequest,
+		"state" | "isDraft" | "mergeStateStatus" | "mergeable" | "reviewDecision"
+	> | null;
+	prKey: string;
+	guard?: MergeGuard;
+	stale: boolean;
+}): MergeActionState {
+	if (!pr || mergeLineOf(pr) !== "Ready to merge") {
+		return "hidden";
+	}
+	const activeGuard = guard && guard.prKey === prKey ? guard : undefined;
+	if (stale || activeGuard?.inFlight) {
+		return "disabled";
+	}
+	return "enabled";
+}
+
+export function mergeStateSignature(
+	pr: Pick<
+		PullRequest,
+		"state" | "isDraft" | "mergeStateStatus" | "mergeable" | "reviewDecision" | "statusCheckRollup"
+	>,
+): string {
+	return JSON.stringify([
+		pr.state,
+		pr.isDraft,
+		pr.mergeStateStatus,
+		pr.mergeable,
+		pr.reviewDecision,
+		checksStateSignature(pr.statusCheckRollup),
+	]);
+}
+
+export async function mergePullRequest(
+	pr: Pick<PullRequest, "number" | "url">,
+	directory: string,
+	signal: AbortSignal,
+	execute: Execute = run,
+): Promise<void> {
+	if (signal.aborted) {
+		return;
+	}
+	const context = prRepoContextOf(pr.url);
+	if (!context) {
+		throw new Error("Invalid pull request URL");
+	}
+	const repo = `${context.host}/${context.path}`;
+	await execute("gh", ["pr", "merge", String(pr.number), "--squash", "--repo", repo], {
+		cwd: directory,
+		signal,
+	});
+}
+
 export type Tone = "success" | "warning" | "error" | "muted" | "base";
 
 // The record must cover every MergeLine, so adding a merge line forces a choice of tone.

@@ -12,7 +12,7 @@ import { Plugin } from "opentui:runtime-module:%40opencode%2Fplugin%2Ftui";
 import { useRenderer, useTerminalDimensions } from "opentui:runtime-module:%40opentui%2Fsolid";
 import { CodeRenderable, RGBA, SyntaxStyle, TextAttributes, isRenderable } from "opentui:runtime-module:%40opentui%2Fcore";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "opentui:runtime-module:solid-js";
-import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksSignaturesForRuns, checksStateSignature, ciBarSegments, ciStateOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, FAILED_NAMES_LIMIT, MERGE_TONE, openBrowser, REVIEW_TONE, RERUN_COOLDOWN_MS, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
+import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksSignaturesForRuns, checksStateSignature, ciBarSegments, ciStateOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, FAILED_NAMES_LIMIT, MERGE_TONE, mergeActionState, mergePullRequest, mergeStateSignature, openBrowser, REVIEW_TONE, RERUN_COOLDOWN_MS, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
 const POLL_MS = 5000;
 const CI_TICK_MS = 100;
 const CI_BAR_FALLBACK_WIDTH = 28;
@@ -1055,6 +1055,7 @@ export default Plugin.define({
     });
     const [expanded, setExpanded] = createSignal(true);
     const [rerunGuards, setRerunGuards] = createSignal({});
+    const [mergeGuards, setMergeGuards] = createSignal({});
     const [rerunClock, setRerunClock] = createSignal(0);
     const rerunTimers = new Map();
     let monitor;
@@ -1103,7 +1104,7 @@ export default Plugin.define({
         toast(ok ? "PR URL copied" : "Could not copy PR URL", ok ? "success" : "error");
       }
     }
-    const rerunKeyOf = value => `${directory()}\0${value.url}`;
+    const prKeyOf = value => `${directory()}\0${value.url}`;
     const clearRerunTimer = prKey => {
       const timer = rerunTimers.get(prKey);
       if (timer !== undefined) {
@@ -1131,7 +1132,7 @@ export default Plugin.define({
     function rerunAction() {
       rerunClock();
       const value = pr();
-      const key = value ? rerunKeyOf(value) : "";
+      const key = value ? prKeyOf(value) : "";
       return rerunActionState({
         pr: value,
         prKey: key,
@@ -1227,7 +1228,7 @@ export default Plugin.define({
       runIds,
       baselineSignature
     }) => {
-      if (!current || rerunKeyOf(current) !== targetKey || directory() !== targetDirectory || rerunAction() !== "enabled") {
+      if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory || rerunAction() !== "enabled") {
         return undefined;
       }
       const currentRunIds = rerunRunIdsOf(current);
@@ -1247,7 +1248,7 @@ export default Plugin.define({
         return;
       }
       const targetDirectory = directory();
-      const targetKey = rerunKeyOf(value);
+      const targetKey = prKeyOf(value);
       const baselineSignature = checksStateSignature(value.statusCheckRollup);
       const baselineByRun = checksSignaturesForRuns(value, runIds);
       const confirmed = await context.ui.dialog.confirm({
@@ -1276,6 +1277,127 @@ export default Plugin.define({
         return;
       }
       await startRerun(current, targetDirectory, targetKey, baselineByRun);
+    }
+
+    // A fresh snapshot releases merge guards for any PR no longer displayed
+    // (merged/cleared or branch switch); a guard for the displayed PR stays
+    // until that PR leaves the card, so a click during the post-merge
+    // refresh cannot issue a second merge.
+    const publish = value => {
+      setState(value);
+      if (value.error !== "") {
+        return;
+      }
+      const key = value.pr ? `${value.directory ?? directory()}\0${value.pr.url}` : "";
+      setMergeGuards(guards => {
+        let next;
+        for (const guardKey of Object.keys(guards)) {
+          if (guardKey !== key) {
+            next ??= {
+              ...guards
+            };
+            delete next[guardKey];
+          }
+        }
+        return next ?? guards;
+      });
+    };
+    function mergeAction() {
+      const value = pr();
+      const key = value ? prKeyOf(value) : "";
+      return mergeActionState({
+        pr: value,
+        prKey: key,
+        guard: key ? mergeGuards()[key] : undefined,
+        stale: state().error !== ""
+      });
+    }
+    const releaseMergeGuard = guard => {
+      setMergeGuards(guards => {
+        if (guards[guard.prKey] !== guard) {
+          return guards;
+        }
+        const next = {
+          ...guards
+        };
+        delete next[guard.prKey];
+        return next;
+      });
+    };
+    async function startMerge(value, targetDirectory, targetKey) {
+      const guard = {
+        prKey: targetKey,
+        inFlight: true
+      };
+      setMergeGuards(guards => ({
+        ...guards,
+        [guard.prKey]: guard
+      }));
+      try {
+        await mergePullRequest(value, targetDirectory, lifecycle.signal);
+        if (lifecycle.signal.aborted) {
+          return;
+        }
+        toast(`Merged PR #${value.number}`, "success");
+        monitor?.tick(true);
+      } catch {
+        if (lifecycle.signal.aborted) {
+          return;
+        }
+        toast(`Could not merge PR #${value.number}`, "error");
+        releaseMergeGuard(guard);
+      }
+    }
+    const currentMergeTarget = ({
+      current,
+      targetKey,
+      targetDirectory,
+      baselineSignature
+    }) => {
+      if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory) {
+        return undefined;
+      }
+      if (mergeStateSignature(current) !== baselineSignature) {
+        return "changed";
+      }
+      if (mergeAction() !== "enabled") {
+        return undefined;
+      }
+      return current;
+    };
+    async function merge() {
+      const value = pr();
+      if (!value || mergeAction() !== "enabled") {
+        return;
+      }
+      const targetDirectory = directory();
+      const targetKey = prKeyOf(value);
+      const baselineSignature = mergeStateSignature(value);
+      const confirmed = await context.ui.dialog.confirm({
+        title: "Merge pull request",
+        message: `Merge PR #${value.number} "${clean(value.title)}"?`,
+        label: {
+          confirm: "Merge",
+          cancel: "Cancel"
+        }
+      });
+      if (confirmed !== true || lifecycle.signal.aborted) {
+        return;
+      }
+      const current = currentMergeTarget({
+        current: pr(),
+        targetKey,
+        targetDirectory,
+        baselineSignature
+      });
+      if (current === "changed") {
+        toast("PR changed; confirm Merge again", "warning");
+        return;
+      }
+      if (!current) {
+        return;
+      }
+      await startMerge(current, targetDirectory, targetKey);
     }
     function openCommentPreview(mode) {
       const value = pr();
@@ -1347,7 +1469,7 @@ export default Plugin.define({
       onMount(() => {
         monitor = createMonitor({
           directory,
-          publish: setState
+          publish
         });
         monitor.tick();
         const timer = setInterval(() => {
@@ -1434,7 +1556,7 @@ export default Plugin.define({
             }
           }), _$createComponent(Show, {
             get when() {
-              return rerunAction() !== "hidden" || Boolean(pr());
+              return rerunAction() !== "hidden" || mergeAction() !== "hidden" || Boolean(pr());
             },
             get children() {
               var _el$112 = _$createElement("box");
@@ -1475,6 +1597,22 @@ export default Plugin.define({
                       return theme();
                     },
                     onPress: () => void open()
+                  }), _$createComponent(Show, {
+                    get when() {
+                      return mergeAction() !== "hidden";
+                    },
+                    get children() {
+                      return _$createComponent(ActionButton, {
+                        label: "Merge",
+                        get theme() {
+                          return theme();
+                        },
+                        get disabled() {
+                          return mergeAction() === "disabled";
+                        },
+                        onPress: () => void merge()
+                      });
+                    }
                   })];
                 }
               }), null);

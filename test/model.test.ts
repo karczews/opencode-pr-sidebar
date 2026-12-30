@@ -42,6 +42,10 @@ import {
 	MERGE_TONE,
 	type MergeLine,
 	mergeLineOf,
+	mergeActionState,
+	type MergeGuard,
+	mergePullRequest,
+	mergeStateSignature,
 	type Monitor,
 	openBrowser,
 	parseCheckDetails,
@@ -2618,6 +2622,127 @@ test("rerunFailedRuns stops on abort without counting aborted calls as failures"
 	}) as Execute);
 	assert.deepEqual(during, { requested: [], failed: [] });
 	assert.equal(calls, 1, "must not continue after an aborted call");
+});
+
+test("mergeActionState is enabled only for a ready, fresh, not-in-flight PR", () => {
+	const prKey = "/repo\0https://github.com/owner/repo/pull/1";
+	const guard: MergeGuard = { prKey, inFlight: true };
+	const state = (patch: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+		mergeActionState({ pr: summaryPR(patch), prKey, stale: false, ...extra });
+
+	assert.equal(mergeActionState({ pr: null, prKey: "", stale: false }), "hidden");
+	assert.equal(state(), "enabled");
+	assert.equal(state({}, { stale: true }), "disabled");
+	assert.equal(state({}, { guard }), "disabled");
+	assert.equal(state({}, { guard: { ...guard, inFlight: false } }), "enabled");
+	assert.equal(state({}, { guard: { prKey: "other", inFlight: true } }), "enabled");
+	for (const patch of [
+		{ isDraft: true },
+		{ mergeable: "CONFLICTING" },
+		{ reviewDecision: "CHANGES_REQUESTED" },
+		{ mergeStateStatus: "BLOCKED" },
+		{ mergeStateStatus: "BEHIND" },
+		{ mergeStateStatus: "UNSTABLE" },
+		{ mergeStateStatus: "HAS_HOOKS" },
+		{ reviewDecision: "REVIEW_REQUIRED" },
+		{ mergeStateStatus: "UNKNOWN" },
+		{ state: "MERGED" },
+		{ state: "CLOSED" },
+	]) {
+		assert.equal(state(patch), "hidden", JSON.stringify(patch));
+	}
+});
+
+test("mergeStateSignature changes with merge-relevant state only", () => {
+	const base = mergeStateSignature(summaryPR({}));
+	assert.equal(mergeStateSignature(summaryPR({})), base);
+	assert.notEqual(mergeStateSignature(summaryPR({ mergeable: "UNKNOWN" })), base);
+	assert.notEqual(mergeStateSignature(summaryPR({ reviewDecision: "CHANGES_REQUESTED" })), base);
+	assert.notEqual(
+		mergeStateSignature(
+			summaryPR({
+				statusCheckRollup: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "FAILURE" }],
+			}),
+		),
+		base,
+	);
+	assert.equal(
+		mergeStateSignature(summaryPR({ title: "renamed", additions: 99 })),
+		base,
+		"irrelevant fields must not change the signature",
+	);
+});
+
+test("mergePullRequest squash-merges the PR repository", async () => {
+	const calls: Array<{ file: string; args: string[]; cwd: string; signal: AbortSignal }> = [];
+	const signal = new AbortController().signal;
+	const execute = (async (file: string, args: string[], options: RunOptions) => {
+		calls.push({ file, args, cwd: options.cwd, signal: options.signal });
+		return "";
+	}) as Execute;
+	await mergePullRequest(
+		{ number: 42, url: "https://github.com/owner/repo/pull/42" },
+		"/repo",
+		signal,
+		execute,
+	);
+	await mergePullRequest(
+		{ number: 7, url: "https://github.com/upstream/project/pull/7" },
+		"/fork-checkout",
+		signal,
+		execute,
+	);
+	assert.deepEqual(calls, [
+		{
+			file: "gh",
+			args: ["pr", "merge", "42", "--squash", "--repo", "github.com/owner/repo"],
+			cwd: "/repo",
+			signal,
+		},
+		{
+			file: "gh",
+			args: ["pr", "merge", "7", "--squash", "--repo", "github.com/upstream/project"],
+			cwd: "/fork-checkout",
+			signal,
+		},
+	]);
+});
+
+test("mergePullRequest skips aborted calls and propagates failures", async () => {
+	let calls = 0;
+	const counting = (async () => {
+		calls++;
+		return "";
+	}) as Execute;
+	await mergePullRequest(
+		{ number: 42, url: "https://github.com/owner/repo/pull/42" },
+		"/repo",
+		AbortSignal.abort(),
+		counting,
+	);
+	assert.equal(calls, 0);
+	const failure = new Error("merge failed");
+	await assert.rejects(
+		mergePullRequest(
+			{ number: 42, url: "https://github.com/owner/repo/pull/42" },
+			"/repo",
+			new AbortController().signal,
+			(async () => {
+				throw failure;
+			}) as Execute,
+		),
+		(error: unknown) => error === failure,
+	);
+	await assert.rejects(
+		mergePullRequest(
+			{ number: 42, url: "not a url" },
+			"/repo",
+			new AbortController().signal,
+			counting,
+		),
+		/Invalid pull request URL/,
+	);
+	assert.equal(calls, 0);
 });
 
 test("summarize composes the card lines", () => {
