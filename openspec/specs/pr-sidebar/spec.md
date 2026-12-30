@@ -71,7 +71,7 @@ The system SHALL display only the pull request's head review decision string aft
 - **THEN** the card shows Approved in green, Changes requested in red, Review required in muted tone, or No review decision in muted tone, with the `Review: ` label always muted.
 
 ### Requirement: Display checks aggregate counts
-When checks exist, the system SHALL render a CI status block with a status line (`CI` plus braille spinner and amber `running` when pending, red `CI ✗ failing` when failed, or green `CI ✓ passing` otherwise), a segmented progress bar, and compact glyph counts, plus up to 3 red sanitized failed check names and `+N more failed`. Zero checks SHALL show muted `No checks reported` with no bar or counts.
+When checks exist, the system SHALL render a CI status block with a status line (`CI` plus braille spinner and amber `running` when pending, red `CI ✗ failing` when failed, or green `CI ✓ passing` otherwise), a segmented progress bar, and compact glyph counts, plus up to 3 red sanitized failed check names and `+N more failed`. Zero checks SHALL show muted `No checks reported` with no bar or counts. When the rollup contains multiple attempts of the same check, counts, bar, status line, and failed names SHALL reflect only the latest attempt per check; unnamed entries and same-named entries from different workflows are never collapsed.
 
 #### Scenario: Counts line
 - **WHEN** checks have completed with mixed results
@@ -100,6 +100,18 @@ When checks exist, the system SHALL render a CI status block with a status line 
 #### Scenario: Unknown check outcome stays pending
 - **WHEN** a completed check run has an unknown or missing conclusion
 - **THEN** it is classified as pending, contributes to the pending count and bar, and is never presented as passing or failing.
+
+#### Scenario: Superseded cancelled attempt is hidden
+- **WHEN** the rollup contains a `CANCELLED` entry and a later-started `SUCCESS` entry for the same check name and workflow
+- **THEN** the check counts once as passed, no failed name is shown for it, and the status line shows passing when no other check is pending or failed, regardless of rollup order or of the cancelled entry completing after the successor started. The latest attempt is the one with the greatest `startedAt`, then `completedAt`, then rollup position; a pending entry with missing or zero-time `startedAt` (queued) ranks above timed entries.
+
+#### Scenario: Latest attempt wins even when it failed
+- **WHEN** the rollup contains an earlier `SUCCESS` entry and a later-started `FAILURE` entry for the same check name and workflow
+- **THEN** the check counts once as failed and its name appears in the failed names, so deduplication never prefers a passing attempt over a newer failing one.
+
+#### Scenario: Same-named checks in different workflows both count
+- **WHEN** two entries share a display name but belong to different workflows
+- **THEN** both contribute to the counts and bar as distinct checks.
 
 ### Requirement: Display segmented CI progress bar
 When checks exist, the system SHALL render a single-line `[` `]` progress bar spanning the card width with proportional `█` passed, `▓` failed, `▒` pending, and `░` skipped segments in that order, omitting zero-count statuses. Segment cells SHALL sum to the inner width, each nonzero status SHALL get at least one cell when width allows, and the bar SHALL never wrap.
@@ -464,6 +476,10 @@ The system SHALL offer a `Rerun` card action only when the displayed pull reques
 #### Scenario: Cancel leaves action available
 - **WHEN** the user chooses no or dismisses the confirmation dialog
 - **THEN** no rerun command runs, no rerun toast is shown, and `Rerun` remains available.
+
+#### Scenario: Superseded cancelled run is not a rerun target
+- **WHEN** a cancelled workflow run was superseded by a newer attempt of the same check that is not failed
+- **THEN** confirming `Rerun` does not target the superseded cancelled run, while a cancelled check with no newer attempt remains failed and rerunnable.
 
 #### Scenario: One rerun call per failed workflow run
 - **WHEN** the user confirms rerun for a pull request with multiple failed checks belonging to the same workflow run and another failed workflow run
