@@ -868,7 +868,7 @@ function parsePRData(data: unknown): BasePullRequest {
 		mergeStateStatus: oneOf(data.mergeStateStatus, MERGE_STATE_STATUSES, "UNKNOWN"),
 		mergeable: oneOf(data.mergeable, MERGEABLE_STATES, "UNKNOWN"),
 		reviewDecision: oneOf(data.reviewDecision, REVIEW_DECISIONS, ""),
-		statusCheckRollup: rollup,
+		statusCheckRollup: latestChecksOf(rollup),
 	};
 }
 
@@ -1350,9 +1350,70 @@ export function checkStatusOf(check: CheckEntry): CheckStatus {
 		: classifyCheckRun(check);
 }
 
+function hasCheckIdentity(check: CheckEntry): boolean {
+	return clean(check.name ?? "") !== "" || clean(check.context ?? "") !== "";
+}
+
+function checkTimeOf(value: string | undefined): number {
+	const time = value ? Date.parse(value) : Number.NaN;
+	return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time;
+}
+
+// gh exports a null startedAt as Go's zero time, not an absent field.
+const ZERO_TIME_MS = Date.parse("0001-01-01T00:00:00Z");
+
+// A queued successor has no real startedAt yet, so it would lose to the timed
+// attempt it supersedes; rank a pending untimed entry above every timed one.
+// Applied to both entries so the winner does not depend on rollup order.
+function recencyRankOf(check: CheckEntry): number {
+	const started = checkTimeOf(check.startedAt);
+	const untimed = started === Number.NEGATIVE_INFINITY || started === ZERO_TIME_MS;
+	return untimed && checkStatusOf(check) === "pending" ? Number.POSITIVE_INFINITY : started;
+}
+
+// GitHub returns every attempt in the rollup: a cancelled run cancelled by a
+// newer push sits next to its successful successor under the same name. Keep
+// only the latest attempt per check (type + workflow + name/context), picked
+// by startedAt then completedAt (a successor always starts after the attempt
+// it supersedes, even when a slow cancellation completes after it succeeded).
+// Entries without a name/context have no identity to collapse on and are kept.
+export function latestChecksOf(rollup: CheckEntry[]): CheckEntry[] {
+	const winnerByKey = new Map<string, number>();
+	rollup.forEach((check, index) => {
+		if (!hasCheckIdentity(check)) {
+			return;
+		}
+		// Raw values, not clean(): sanitizing is for display, and attempts of the
+		// same check carry byte-identical names while distinct checks may not.
+		const key = JSON.stringify([
+			check.__typename ?? "",
+			check.workflowName ?? "",
+			check.name ?? "",
+			check.context ?? "",
+		]);
+		const current = winnerByKey.get(key);
+		const existing = current === undefined ? undefined : rollup[current];
+		if (existing === undefined) {
+			winnerByKey.set(key, index);
+			return;
+		}
+		const started = recencyRankOf(check);
+		const existingStarted = recencyRankOf(existing);
+		if (
+			started > existingStarted ||
+			(started === existingStarted &&
+				checkTimeOf(check.completedAt) >= checkTimeOf(existing.completedAt))
+		) {
+			winnerByKey.set(key, index);
+		}
+	});
+	const winners = new Set(winnerByKey.values());
+	return rollup.filter((check, index) => winners.has(index) || !hasCheckIdentity(check));
+}
+
 export function summarizeChecks(rollup: CheckEntry[]): CheckCounts {
 	const counts: CheckCounts = { passed: 0, failed: 0, pending: 0, skipped: 0 };
-	for (const check of rollup) {
+	for (const check of latestChecksOf(rollup)) {
 		counts[checkStatusOf(check)]++;
 	}
 	return counts;
@@ -1365,7 +1426,7 @@ export function checksByStatus(rollup: CheckEntry[]): Record<CheckStatus, CheckE
 		pending: [],
 		skipped: [],
 	};
-	for (const check of rollup) {
+	for (const check of latestChecksOf(rollup)) {
 		grouped[checkStatusOf(check)].push(check);
 	}
 	return grouped;
@@ -1597,7 +1658,7 @@ export function rerunRunIdsOf(pr: Pick<PullRequest, "url" | "statusCheckRollup">
 	const repo = context.path.toLowerCase();
 	const ids: number[] = [];
 	const seen = new Set<number>();
-	for (const check of pr.statusCheckRollup) {
+	for (const check of latestChecksOf(pr.statusCheckRollup)) {
 		if (checkStatusOf(check) !== "failed" || check.__typename === "StatusContext") {
 			continue;
 		}
@@ -1745,7 +1806,7 @@ function isFailedCheckRun(check: CheckEntry): boolean {
 }
 
 function hasFailedCheckRun(rollup: CheckEntry[]): boolean {
-	return rollup.some(isFailedCheckRun);
+	return latestChecksOf(rollup).some(isFailedCheckRun);
 }
 
 function jobIdOf(url: string | undefined): number | undefined {

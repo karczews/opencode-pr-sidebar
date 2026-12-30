@@ -2592,6 +2592,41 @@ test("grouped checks preview shows a heading when only one status is present", a
 	});
 });
 
+test("card collapses a superseded cancelled run to the passing successor (#88)", async () => {
+	const superseded = [
+		{
+			__typename: "CheckRun",
+			name: "check",
+			workflowName: "check",
+			status: "COMPLETED",
+			conclusion: "CANCELLED",
+			startedAt: "2026-12-30T10:21:27Z",
+			completedAt: "2026-12-30T10:21:28Z",
+			detailsUrl: "https://github.com/owner/repo/actions/runs/111/job/1",
+		},
+		{
+			__typename: "CheckRun",
+			name: "check",
+			workflowName: "check",
+			status: "COMPLETED",
+			conclusion: "SUCCESS",
+			startedAt: "2026-12-30T10:21:35Z",
+			completedAt: "2026-12-30T10:22:29Z",
+			detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
+		},
+		{ __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+	];
+	await runCase({ pr: { statusCheckRollup: superseded } }, async (setup) => {
+		const frame = await pollFor(
+			setup,
+			(text) => text.includes("CI ✓ passing") && text.includes("✓ 2"),
+		);
+		assert.ok(frame.includes("CI ✓ passing"), "latest result per check wins");
+		assert.ok(frame.includes("✗ 0"), "no failed checks remain");
+		assert.ok(!frame.includes("✗ check"), "superseded cancelled entry is not a failed name");
+	});
+});
+
 test("zero-count checks preview shows a per-status empty message", async () => {
 	await runCase({}, async (setup) => {
 		await pollFor(setup, (text) => text.includes("Example smoke PR"));
@@ -3045,6 +3080,7 @@ test("checks preview renders each run target as a clickable link", async () => {
 		{
 			__typename: "CheckRun",
 			name: "build",
+			workflowName: "build (other workflow)",
 			status: "COMPLETED",
 			conclusion: "SUCCESS",
 			detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
