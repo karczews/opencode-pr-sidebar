@@ -77,10 +77,14 @@ While the command is pending, snapshot publishes never prune the
 guard (branch switches included), so returning to the PR cannot
 start a second merge around the in-flight one. On failure the guard
 is deleted and a forced refresh runs. On success the guard is marked
-settled and released by the next fresh publish — which also covers
-merge-queue repositories, where the refresh still shows the PR open
-(the toast then reports queued, detected from the `gh` output,
-instead of merged). Unlike rerun there is no 10s/baseline
+settled with a timestamp and released only by a snapshot fetched
+after settlement (the forced post-merge refresh) — a slower refresh
+that began before the merge completes, or a loading-only emission,
+must not reopen `Merge` in the gap before that forced refresh
+publishes. This also covers merge-queue repositories, where the
+forced refresh still shows the PR open (the toast then reports
+queued, detected from the `gh` output, instead of merged). Unlike
+rerun there is no 10s/baseline
 suppression: a failed merge must be immediately retryable through a
 fresh confirmation, matching rerun's complete-failure release.
 Alternative: copy rerun's full guard (cooldown + changed-state

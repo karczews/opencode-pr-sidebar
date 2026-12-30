@@ -1016,20 +1016,26 @@ export default Plugin.define({
 			await startRerun(current, targetDirectory, targetKey, baselineByRun);
 		}
 
-		// A fresh snapshot releases settled merge guards; a still-pending guard
-		// survives branch switches and refreshes until its merge command
-		// settles, so returning to the PR cannot issue a second merge around
-		// the in-flight one.
+		// A still-pending guard survives branch switches and refreshes until
+		// its merge command settles. A settled guard is released only by a
+		// snapshot fetched after settlement (the forced post-merge refresh):
+		// a slower refresh that began before the merge, or a loading-only
+		// emission carrying the previous fetchedAt, must not reopen Merge in
+		// the gap before that forced refresh publishes.
 		const publish = (value: Snapshot) => {
 			setState(value);
 			if (value.error !== "") {
 				return;
 			}
 			setMergeGuards((guards) => {
-				const kept = Object.fromEntries(
-					Object.entries(guards).filter(([, guard]) => guard.inFlight),
-				);
-				return Object.keys(kept).length === Object.keys(guards).length ? guards : kept;
+				let next: Record<string, MergeGuard> | undefined;
+				for (const [guardKey, guard] of Object.entries(guards)) {
+					if (!guard.inFlight && value.fetchedAt >= (guard.settledAt ?? 0)) {
+						next ??= { ...guards };
+						delete next[guardKey];
+					}
+				}
+				return next ?? guards;
 			});
 		};
 
@@ -1082,7 +1088,9 @@ export default Plugin.define({
 					return;
 				}
 				setMergeGuards((guards) =>
-					guards[targetKey] === guard ? { ...guards, [targetKey]: { inFlight: false } } : guards,
+					guards[targetKey] === guard
+						? { ...guards, [targetKey]: { inFlight: false, settledAt: Date.now() } }
+						: guards,
 				);
 				toast(
 					/queue/i.test(output)
