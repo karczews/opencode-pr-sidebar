@@ -1350,13 +1350,25 @@ export function checkStatusOf(check: CheckEntry): CheckStatus {
 		: classifyCheckRun(check);
 }
 
-function checkIdentityOf(check: CheckEntry): string {
-	return clean(check.name ?? "") || clean(check.context ?? "");
+function hasCheckIdentity(check: CheckEntry): boolean {
+	return clean(check.name ?? "") !== "" || clean(check.context ?? "") !== "";
 }
 
 function checkTimeOf(value: string | undefined): number {
 	const time = value ? Date.parse(value) : Number.NaN;
 	return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time;
+}
+
+// gh exports a null startedAt as Go's zero time, not an absent field.
+const ZERO_TIME_MS = Date.parse("0001-01-01T00:00:00Z");
+
+// A queued successor has no real startedAt yet, so it would lose to the timed
+// attempt it supersedes; rank a pending untimed entry above every timed one.
+// Applied to both entries so the winner does not depend on rollup order.
+function recencyRankOf(check: CheckEntry): number {
+	const started = checkTimeOf(check.startedAt);
+	const untimed = started === Number.NEGATIVE_INFINITY || started === ZERO_TIME_MS;
+	return untimed && checkStatusOf(check) === "pending" ? Number.POSITIVE_INFINITY : started;
 }
 
 // GitHub returns every attempt in the rollup: a cancelled run cancelled by a
@@ -1368,27 +1380,25 @@ function checkTimeOf(value: string | undefined): number {
 export function latestChecksOf(rollup: CheckEntry[]): CheckEntry[] {
 	const winnerByKey = new Map<string, number>();
 	rollup.forEach((check, index) => {
-		const identity = checkIdentityOf(check);
-		if (!identity) {
+		if (!hasCheckIdentity(check)) {
 			return;
 		}
-		const key = JSON.stringify([check.__typename ?? "", clean(check.workflowName ?? ""), identity]);
+		// Raw values, not clean(): sanitizing is for display, and attempts of the
+		// same check carry byte-identical names while distinct checks may not.
+		const key = JSON.stringify([
+			check.__typename ?? "",
+			check.workflowName ?? "",
+			check.name ?? "",
+			check.context ?? "",
+		]);
 		const current = winnerByKey.get(key);
 		const existing = current === undefined ? undefined : rollup[current];
 		if (existing === undefined) {
 			winnerByKey.set(key, index);
 			return;
 		}
-		const existingStarted = checkTimeOf(existing.startedAt);
-		// A queued successor has no startedAt yet, so it would lose to the timed
-		// attempt it supersedes; rank a pending untimed entry above a timed one.
-		// (Both untimed keeps the position tiebreak below, e.g. StatusContext.)
-		const started =
-			!check.startedAt &&
-			existingStarted !== Number.NEGATIVE_INFINITY &&
-			checkStatusOf(check) === "pending"
-				? Number.POSITIVE_INFINITY
-				: checkTimeOf(check.startedAt);
+		const started = recencyRankOf(check);
+		const existingStarted = recencyRankOf(existing);
 		if (
 			started > existingStarted ||
 			(started === existingStarted &&
@@ -1398,7 +1408,7 @@ export function latestChecksOf(rollup: CheckEntry[]): CheckEntry[] {
 		}
 	});
 	const winners = new Set(winnerByKey.values());
-	return rollup.filter((check, index) => winners.has(index) || checkIdentityOf(check) === "");
+	return rollup.filter((check, index) => winners.has(index) || !hasCheckIdentity(check));
 }
 
 export function summarizeChecks(rollup: CheckEntry[]): CheckCounts {

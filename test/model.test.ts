@@ -2066,6 +2066,26 @@ test("superseded cancelled entries collapse to the latest entry per check (#88)"
 		pending: 1,
 		skipped: 0,
 	});
+	// Rollup order must not resurrect the predecessor, and gh's zero-time
+	// startedAt ("0001-01-01T00:00:00Z") counts as untimed too.
+	assert.deepEqual(summarizeChecks([queuedLater, cancelled]), {
+		passed: 0,
+		failed: 0,
+		pending: 1,
+		skipped: 0,
+	});
+	assert.deepEqual(
+		summarizeChecks([{ ...queuedLater, startedAt: "0001-01-01T00:00:00Z" }, cancelled]),
+		{ passed: 0, failed: 0, pending: 1, skipped: 0 },
+	);
+	// Names differing only in whitespace are distinct checks (raw identity).
+	assert.deepEqual(
+		summarizeChecks([
+			{ ...succeeded, name: "a  b" },
+			{ ...succeeded, name: "a b" },
+		]),
+		{ passed: 2, failed: 0, pending: 0, skipped: 0 },
+	);
 	// Same display name in a different workflow is a distinct check.
 	assert.deepEqual(summarizeChecks([succeeded, { ...succeeded, workflowName: "other" }]), {
 		passed: 2,
