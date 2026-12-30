@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/karczews/opencode-pr-sidebar/compare/v0.8.0...v0.8.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* improve npm discoverability ([#87](https://github.com/karczews/opencode-pr-sidebar/issues/87)) ([47cef18](https://github.com/karczews/opencode-pr-sidebar/commit/47cef186f5770f57119b92771f208cdce9ed31c9))
+
 ## [0.8.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.7.0...v0.8.0) (2026-12-29)
 
 
