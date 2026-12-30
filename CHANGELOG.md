@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/karczews/opencode-pr-sidebar/compare/v0.8.1...v0.8.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **pr-sidebar:** show latest result per check in rollup ([#89](https://github.com/karczews/opencode-pr-sidebar/issues/89)) ([a51bc73](https://github.com/karczews/opencode-pr-sidebar/commit/a51bc739d53dce452230176efd7cb9acde70211b))
+
 ## [0.8.1](https://github.com/karczews/opencode-pr-sidebar/compare/v0.8.0...v0.8.1) (2026-12-30)
 
 
