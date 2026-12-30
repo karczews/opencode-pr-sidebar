@@ -28,7 +28,10 @@ Facts shaping the approach:
 
 - Reuse `mergeLineOf`, the rerun action-state shape, and the rerun
   confirm/revalidate/toast flow instead of new machinery.
-- Make a stale-state or double-click merge impossible from the card.
+- Make a merge from stale, loading, or superseded card state — and double-click
+  merges — impossible from the card. Detect merge-relevant changes when they
+  appear in a refreshed snapshot; rely on GitHub's server-side checks and the
+  head binding below for remote changes the snapshot has not observed.
 
 **Non-Goals:**
 
@@ -37,16 +40,17 @@ Facts shaping the approach:
 - Branch deletion (`--delete-branch` not passed; the local branch is
   checked out in the worktree, and GitHub-side deletion follows the
   repository setting).
-- Atomic head protection (`--match-head-commit` and a new `headRefOid`
-  PR field are deferred; see Decisions).
 
 ## Decisions
 
 **Visibility via `mergeActionState` mirroring `rerunActionState`.**
 New model function returning `hidden | disabled | enabled`: hidden
-unless `mergeLineOf(pr) === "Ready to merge"`; disabled when the
-snapshot is stale (`state().error !== ""`, as rerun does) or a merge
-for the same `directory\0url` key is in flight; otherwise enabled.
+unless `mergeLineOf(pr) === "Ready to merge"` and the deduplicated
+check rollup is neither failing nor pending (the server state can
+report CLEAN alongside a failing non-required check); disabled when
+the snapshot is stale or loading (`state().error !== ""` or
+`state().loading`) or a guard for the same `directory\0url` key
+exists; otherwise enabled.
 Alternatives: deriving conditions in `tui.tsx` (rejected — duplicates
 `mergeLineOf` ordering) or hiding rather than disabling on stale
 (rejected — rerun precedent keeps the action visible-but-disabled so
@@ -54,30 +58,37 @@ the user sees why it is unavailable).
 
 **Revalidation signature over merge-relevant state.**
 At click time, capture `[state, isDraft, mergeStateStatus, mergeable,
-reviewDecision]` plus `checksStateSignature(statusCheckRollup)`
+reviewDecision, baseRefName]` plus `checksStateSignature(statusCheckRollup)`
 (the same signature rerun captures). After confirmation, require the
 same directory/key, an enabled action state, and an unchanged
 signature; otherwise toast `PR changed; confirm Merge again`
-(warning) — mirroring `currentRerunTarget`. Alternative:
-`--match-head-commit <headRefOid>` would atomically reject a merge if
-the head moved, but needs a new fetched/parsed field and still misses
-review/check changes that don't move the head. The server-side branch
-protections also reject a merge whose requirements no longer hold, so
-the signature guard (dialog-open window) plus the `gh` failure toast
-covers the failure modes in the spec. Revisit only if races appear.
+(warning) — mirroring `currentRerunTarget`. The signature compares
+the latest cached snapshot, so it detects changes observed by a
+refresh that lands while the dialog is open; changes the 60s-throttled
+fetch has not observed are backstopped by GitHub's server-side
+requirements enforcement and by binding the command to the confirmed
+head (`--match-head-commit <headRefOid>`, fetching/parsing the new
+`headRefOid` field), which rejects the merge if the head moved since
+confirmation even when every signature field is unchanged.
 
 **In-flight guard without cooldown.**
-A per-PR-key guard signal set synchronously before the `gh` call and
-cleared in a `finally` (on failure; on success the forced refresh
-clears the PR and the button with it). Unlike rerun there is no
-10s/baseline suppression: a failed merge must be immediately
-retryable through a fresh confirmation, matching rerun's
-complete-failure release. Alternative: copy rerun's full guard
-(cooldown + changed-state baseline) — rejected as machinery for a
-state that cannot recur once the merge succeeds.
+A per-PR-key guard signal set synchronously before the `gh` call.
+While the command is pending, snapshot publishes never prune the
+guard (branch switches included), so returning to the PR cannot
+start a second merge around the in-flight one. On failure the guard
+is deleted and a forced refresh runs. On success the guard is marked
+settled and released by the next fresh publish — which also covers
+merge-queue repositories, where the refresh still shows the PR open
+(the toast then reports queued, detected from the `gh` output,
+instead of merged). Unlike rerun there is no 10s/baseline
+suppression: a failed merge must be immediately retryable through a
+fresh confirmation, matching rerun's complete-failure release.
+Alternative: copy rerun's full guard (cooldown + changed-state
+baseline) — rejected as machinery for a state that cannot recur once
+the merge succeeds.
 
 **Command shape.**
-`gh pr merge <number> --squash --repo <host>/<owner>/<repo>` with
+`gh pr merge <number> --match-head-commit <headRefOid> --squash --repo <host>/<owner>/<repo>` with
 `cwd` = current directory, target repo from `prRepoContextOf(pr.url)`
 (same derivation as `rerunFailedRuns`, so fork PRs merge into the base
 repository). Method is a fixed squash — chosen explicitly over

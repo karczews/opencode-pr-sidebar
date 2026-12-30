@@ -25,7 +25,7 @@ None.
 
 ## Impact
 
-- `model.ts`: merge-readiness action state derived from `mergeLineOf`, a merge-relevant state signature, and a GitHub CLI merge operation targeting the PR's repository.
+- `model.ts`: merge-readiness action state derived from `mergeLineOf`; merge-state signature and GitHub CLI merge operation support guarded merges targeting the PR's repository.
 - `tui.tsx`: footer `Merge` button, confirmation dialog, changed-state guard, in-flight guard, and result toasts, following the existing Rerun patterns.
 - `test/model.test.ts`, `test/test-render.test.mjs`: cover visibility/action state, command invocation, confirmation/cancel, mid-dialog state change, failure, and double-click suppression.
 - `dist/tui.js`, `dist/model.js`: rebuilt with `npm run compile`.

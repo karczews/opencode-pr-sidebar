@@ -77,15 +77,14 @@ notes.
    | feature -> main                           |
    | Review: Approved                          |
    | Ready to merge                            |
-   | CI ✗ failing                              |
-   | [██████████████████████████▓▓▓]           |
-   | ✓ 3  ✗ 1  ◌ 0                             |
-   | ✗ lint                                    |
+   | CI ✓ passing                              |
+   | [█████████████████████████████]           |
+   | ✓ 4  ✗ 0  ◌ 0                             |
    | +120 / -30 / 8 files                      |
    | 4 unresolved / 12 threads                 |
    | Updated 2h ago                            |
    | Checked 1m ago                            |
-   | [ Rerun ] [ Copy URL ] [ Open ] [ Merge ] |
+   | [ Copy URL ] [ Open ] [ Merge ]           |
    +-------------------------------------------+
    ```
 

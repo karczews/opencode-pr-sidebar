@@ -60,11 +60,15 @@ The system SHALL offer a `Merge` card action only when the displayed pull reques
 
 #### Scenario: Successful merge reported and card refreshed
 - **WHEN** the merge command completes
-- **THEN** a success toast reports the merge and a forced refresh runs, clearing the merged pull request from the card through the existing open-only lookup.
+- **THEN** a success toast reports the merge and a forced refresh runs; a successful open-only lookup clears the merged pull request, while a failed refresh retains it as stale data.
+
+#### Scenario: Queued merge reported as queued
+- **WHEN** the merge command accepts the pull request into a merge queue instead of merging it immediately
+- **THEN** the toast reports the pull request as queued rather than merged, and the guard releases once a refresh still shows the pull request open so it can be attempted again.
 
 #### Scenario: Merge failure reported and retry allowed
 - **WHEN** the merge command fails, for example because branch protections changed server-side or the repository disallows squash merges
-- **THEN** an error toast reports the failure, the card state is left untouched, and `Merge` becomes available again for a new confirmation.
+- **THEN** an error toast reports the failure, a forced refresh runs to show GitHub's current state, and `Merge` becomes available again for a new confirmation if the refreshed pull request is still ready to merge.
 
 ### Requirement: Guard merge against changed state and duplicates
 After confirmation, the system SHALL revalidate the merge-relevant state captured when the dialog opened and abort with a re-confirm warning toast if that state changed. While a merge is in flight the `Merge` action SHALL be disabled so a second activation cannot issue another merge.

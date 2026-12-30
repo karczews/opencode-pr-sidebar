@@ -1279,27 +1279,18 @@ export default Plugin.define({
       await startRerun(current, targetDirectory, targetKey, baselineByRun);
     }
 
-    // A fresh snapshot releases merge guards for any PR no longer displayed
-    // (merged/cleared or branch switch); a guard for the displayed PR stays
-    // until that PR leaves the card, so a click during the post-merge
-    // refresh cannot issue a second merge.
+    // A fresh snapshot releases settled merge guards; a still-pending guard
+    // survives branch switches and refreshes until its merge command
+    // settles, so returning to the PR cannot issue a second merge around
+    // the in-flight one.
     const publish = value => {
       setState(value);
       if (value.error !== "") {
         return;
       }
-      const key = value.pr ? `${value.directory ?? directory()}\0${value.pr.url}` : "";
       setMergeGuards(guards => {
-        let next;
-        for (const guardKey of Object.keys(guards)) {
-          if (guardKey !== key) {
-            next ??= {
-              ...guards
-            };
-            delete next[guardKey];
-          }
-        }
-        return next ?? guards;
+        const kept = Object.fromEntries(Object.entries(guards).filter(([, guard]) => guard.inFlight));
+        return Object.keys(kept).length === Object.keys(guards).length ? guards : kept;
       });
     };
     function mergeAction() {
@@ -1307,64 +1298,10 @@ export default Plugin.define({
       const key = value ? prKeyOf(value) : "";
       return mergeActionState({
         pr: value,
-        prKey: key,
         guard: key ? mergeGuards()[key] : undefined,
-        stale: state().error !== ""
+        stale: state().error !== "" || state().loading
       });
     }
-    const releaseMergeGuard = guard => {
-      setMergeGuards(guards => {
-        if (guards[guard.prKey] !== guard) {
-          return guards;
-        }
-        const next = {
-          ...guards
-        };
-        delete next[guard.prKey];
-        return next;
-      });
-    };
-    async function startMerge(value, targetDirectory, targetKey) {
-      const guard = {
-        prKey: targetKey,
-        inFlight: true
-      };
-      setMergeGuards(guards => ({
-        ...guards,
-        [guard.prKey]: guard
-      }));
-      try {
-        await mergePullRequest(value, targetDirectory, lifecycle.signal);
-        if (lifecycle.signal.aborted) {
-          return;
-        }
-        toast(`Merged PR #${value.number}`, "success");
-        monitor?.tick(true);
-      } catch {
-        if (lifecycle.signal.aborted) {
-          return;
-        }
-        toast(`Could not merge PR #${value.number}`, "error");
-        releaseMergeGuard(guard);
-      }
-    }
-    const currentMergeTarget = ({
-      current,
-      targetKey,
-      targetDirectory,
-      baselineSignature
-    }) => {
-      if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory) {
-        return undefined;
-      }
-      if (mergeStateSignature(current) !== baselineSignature) {
-        return "changed";
-      }
-      if (mergeAction() !== "enabled") {
-        return undefined;
-      }
-      return current;
-    };
     async function merge() {
       const value = pr();
       if (!value || mergeAction() !== "enabled") {
@@ -1384,20 +1321,57 @@ export default Plugin.define({
       if (confirmed !== true || lifecycle.signal.aborted) {
         return;
       }
-      const current = currentMergeTarget({
-        current: pr(),
-        targetKey,
-        targetDirectory,
-        baselineSignature
-      });
-      if (current === "changed") {
+      const current = pr();
+      if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory) {
+        return;
+      }
+      if (mergeStateSignature(current) !== baselineSignature) {
         toast("PR changed; confirm Merge again", "warning");
         return;
       }
-      if (!current) {
+      if (mergeAction() !== "enabled") {
         return;
       }
       await startMerge(current, targetDirectory, targetKey);
+    }
+    async function startMerge(value, targetDirectory, targetKey) {
+      const guard = {
+        inFlight: true
+      };
+      setMergeGuards(guards => ({
+        ...guards,
+        [targetKey]: guard
+      }));
+      try {
+        const output = await mergePullRequest(value, targetDirectory, lifecycle.signal);
+        if (lifecycle.signal.aborted) {
+          return;
+        }
+        setMergeGuards(guards => guards[targetKey] === guard ? {
+          ...guards,
+          [targetKey]: {
+            inFlight: false
+          }
+        } : guards);
+        toast(/queue/i.test(output) ? `Queued PR #${value.number} for merge` : `Merged PR #${value.number}`, "success");
+        monitor?.tick(true);
+      } catch {
+        if (lifecycle.signal.aborted) {
+          return;
+        }
+        toast(`Could not merge PR #${value.number}`, "error");
+        setMergeGuards(guards => {
+          if (guards[targetKey] !== guard) {
+            return guards;
+          }
+          const next = {
+            ...guards
+          };
+          delete next[targetKey];
+          return next;
+        });
+        monitor?.tick(true);
+      }
     }
     function openCommentPreview(mode) {
       const value = pr();
@@ -1556,7 +1530,7 @@ export default Plugin.define({
             }
           }), _$createComponent(Show, {
             get when() {
-              return rerunAction() !== "hidden" || mergeAction() !== "hidden" || Boolean(pr());
+              return rerunAction() !== "hidden" || Boolean(pr());
             },
             get children() {
               var _el$112 = _$createElement("box");
