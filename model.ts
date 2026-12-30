@@ -90,6 +90,7 @@ export type PullRequest = {
 	state: "OPEN" | "CLOSED" | "MERGED";
 	isDraft: boolean;
 	headRefName: string;
+	headRefOid: string;
 	baseRefName: string;
 	additions: number;
 	deletions: number;
@@ -119,6 +120,7 @@ export const PR_LIST_FIELDS = [
 	"deletions",
 	"changedFiles",
 	"headRefName",
+	"headRefOid",
 	"baseRefName",
 	"mergeable",
 	"mergeStateStatus",
@@ -851,6 +853,7 @@ function parsePRData(data: unknown): BasePullRequest {
 		state: data.state,
 		isDraft: data.isDraft,
 		headRefName: asString(data, "headRefName"),
+		headRefOid: optionalString(data.headRefOid) ?? "",
 		baseRefName: asString(data, "baseRefName"),
 		additions: asNonNegativeInt(data.additions, "additions"),
 		deletions: asNonNegativeInt(data.deletions, "deletions"),
@@ -1953,6 +1956,93 @@ export function mergeLineOf(
 		return "Ready to merge";
 	}
 	return "Merge status unknown";
+}
+
+export type MergeGuard = {
+	inFlight: boolean;
+};
+
+export type MergeActionState = "hidden" | "disabled" | "enabled";
+
+export function mergeActionState({
+	pr,
+	guard,
+	stale,
+}: {
+	pr: Pick<
+		PullRequest,
+		| "state"
+		| "isDraft"
+		| "mergeStateStatus"
+		| "mergeable"
+		| "reviewDecision"
+		| "headRefOid"
+		| "statusCheckRollup"
+	> | null;
+	guard?: MergeGuard;
+	stale: boolean;
+}): MergeActionState {
+	if (!pr || mergeLineOf(pr) !== "Ready to merge" || !pr.headRefOid) {
+		// Without a head OID the merge cannot be bound to the confirmed head.
+		return "hidden";
+	}
+	// The server merge state can report CLEAN while a non-required check in
+	// the rollup is failing or pending; never offer Merge in that state.
+	const ci = ciStateOf(summarizeChecks(pr.statusCheckRollup));
+	if (ci === "failing" || ci === "running") {
+		return "hidden";
+	}
+	if (stale || guard) {
+		return "disabled";
+	}
+	return "enabled";
+}
+
+export function mergeStateSignature(
+	pr: Pick<
+		PullRequest,
+		| "state"
+		| "isDraft"
+		| "mergeStateStatus"
+		| "mergeable"
+		| "reviewDecision"
+		| "baseRefName"
+		| "headRefOid"
+		| "statusCheckRollup"
+	>,
+): string {
+	return JSON.stringify([
+		pr.state,
+		pr.isDraft,
+		pr.mergeStateStatus,
+		pr.mergeable,
+		pr.reviewDecision,
+		pr.baseRefName,
+		pr.headRefOid,
+		checksStateSignature(pr.statusCheckRollup),
+	]);
+}
+
+export async function mergePullRequest(
+	pr: Pick<PullRequest, "number" | "url" | "headRefOid">,
+	directory: string,
+	signal: AbortSignal,
+	execute: Execute = run,
+): Promise<string> {
+	if (signal.aborted) {
+		return "";
+	}
+	const context = prRepoContextOf(pr.url);
+	if (!context) {
+		throw new Error("Invalid pull request URL");
+	}
+	const repo = `${context.host}/${context.path}`;
+	const args = ["pr", "merge", String(pr.number)];
+	if (pr.headRefOid) {
+		args.push("--match-head-commit", pr.headRefOid);
+	}
+	args.push("--squash", "--repo", repo);
+	return execute("gh", args, { cwd: directory, signal });
 }
 
 export type Tone = "success" | "warning" | "error" | "muted" | "base";

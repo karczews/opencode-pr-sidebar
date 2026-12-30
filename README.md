@@ -9,7 +9,7 @@ It shows the open or draft pull request for the working directory's current bran
 lifecycle, review, checks, merge readiness, and activity at a glance. Historical
 merged or closed pull requests are never shown. Automatic polling is read-only, uses
 your authenticated GitHub CLI, and makes no model calls; only the explicitly confirmed
-`Rerun` action can change GitHub Actions state. The full behavior contract lives
+`Rerun` and `Merge` actions change GitHub state. The full behavior contract lives
 in [`openspec/specs/pr-sidebar/spec.md`](openspec/specs/pr-sidebar/spec.md).
 
 https://github.com/user-attachments/assets/dc4a282a-af98-4268-809c-7711f306fd5b
@@ -77,15 +77,14 @@ notes.
    | feature -> main                           |
    | Review: Approved                          |
    | Ready to merge                            |
-   | CI ✗ failing                              |
-   | [██████████████████████████▓▓▓]           |
-   | ✓ 3  ✗ 1  ◌ 0                             |
-   | ✗ lint                                    |
+   | CI ✓ passing                              |
+   | [█████████████████████████████]           |
+   | ✓ 4  ✗ 0  ◌ 0                             |
    | +120 / -30 / 8 files                      |
    | 4 unresolved / 12 threads                 |
    | Updated 2h ago                            |
    | Checked 1m ago                            |
-   | [ Rerun ] [ Copy URL ] [ Open ]           |
+   | [ Copy URL ] [ Open ] [ Merge ]           |
    +-------------------------------------------+
    ```
 
@@ -112,7 +111,14 @@ notes.
    refresh returns a changed checks state for the accepted runs. A completely failed
    request can be retried immediately, and cancel makes no changes. Otherwise the
    card keeps itself current automatically.
-8. Click the header to collapse or expand the card. `ctrl+p` exposes the same
+8. When the pull request is ready to merge, use `Merge` to squash-merge it after
+   confirming. The button appears only in the ready state — any blocker (draft,
+   conflicts, failing checks, required review, and so on) hides it — and stays
+   disabled while the card data is stale or a merge is running. If the pull
+   request state changes while the confirmation is open, the merge is aborted
+   and you must confirm again. Repositories that do not allow squash merges
+   cannot be merged this way; use GitHub for those.
+9. Click the header to collapse or expand the card. `ctrl+p` exposes the same
    actions as `PR: Open on GitHub`, `PR: Copy URL`, `PR: Preview unresolved comments`,
    `PR: Preview all comments`, and `PR: Refresh status`. Use `PR: Refresh status`
    to update immediately.

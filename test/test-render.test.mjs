@@ -19,6 +19,7 @@ const PR_VIEW = {
 	deletions: 3,
 	changedFiles: 2,
 	headRefName: "feature",
+	headRefOid: "headsha42",
 	baseRefName: "main",
 	mergeable: "MERGEABLE",
 	mergeStateStatus: "CLEAN",
@@ -234,12 +235,19 @@ function setupWorktree({
 			`  if [ -f ${join(dir, "fail-rerun")} ] || [ -f ${join(dir, "fail-rerun-$3")} ]; then echo "rerun failed" >&2; exit 1; fi`,
 			"  exit 0",
 			"fi",
+			'if [ "$1" = "pr" ] && [ "$2" = "merge" ]; then',
+			`  if [ -f ${join(dir, "fail-merge")} ]; then echo "merge failed" >&2; exit 1; fi`,
+			`  if [ -f ${join(dir, "hold-merge")} ]; then : > ${join(dir, "merge-started")}; while [ -f ${join(dir, "hold-merge")} ]; do sleep 0.05; done; fi`,
+			`  if [ -f ${join(dir, "queue-merge")} ]; then echo "Pull request added to the merge queue"; exit 0; fi`,
+			"  exit 0",
+			"fi",
 			'case "$GH_MODE" in',
 			'  absent) if [ "$1" = "pr" ]; then echo "[]"; exit 0; fi; echo "no pull requests found for branch" >&2; exit 1;;',
 			'  auth) echo "HTTP 401 Bad credentials" >&2; exit 1;;',
 			'  ratelimit) echo "API rate limit exceeded" >&2; exit 1;;',
 			'  *) if [ "$1" = "pr" ]; then',
 			'       if [ "$2" != "list" ]; then echo "unexpected gh pr invocation: $*" >&2; exit 1; fi',
+			`       if [ -f ${join(dir, "hold-list")} ]; then : > ${join(dir, "list-started")}; while [ -f ${join(dir, "hold-list")} ]; do sleep 0.05; done; fi`,
 			`       cat ${join(dir, "pr.json")}; exit 0`,
 			"     fi",
 			`     case "$*" in *"commits(last: 1)"*) cat ${join(dir, "detail.json")}; exit 0;; esac`,
@@ -726,6 +734,19 @@ async function clickButton(setup, label) {
 	assert.ok(at, `${label} button must be visible`);
 	await setup.mockMouse.click(at.x, at.y, 0);
 	await setup.flush();
+}
+
+// Clicks Merge until its dialog opens or attempts run out; used where a
+// refresh or guard release lands asynchronously after the preceding step.
+async function clickMergeUntilConfirm(setup, harness, count) {
+	for (let attempt = 0; attempt < 50; attempt++) {
+		await clickButton(setup, "Merge");
+		if (harness.dialog.confirms.length >= count) {
+			return true;
+		}
+		await sleep(100);
+	}
+	return false;
 }
 
 // Spans above the actions row, so the "Open" button never counts as a status line.
@@ -1243,6 +1264,390 @@ test("Rerun reports complete and partial failures with the right suppression", a
 		});
 		await clickButton(setup, "Rerun");
 		assert.equal(harness.dialog.confirms.length, 1, "partial failure must stay suppressed");
+	});
+});
+
+const PASSING_ROLLUP = [
+	{ __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+];
+
+test("Merge is shown only when the PR is ready to merge", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		let spans = await captureSpans(setup);
+		assert.ok(findButton(spans, "Merge"), "Merge must show for a ready PR");
+		assert.ok(findButton(spans, "Copy URL"), "Copy URL must remain visible");
+		for (const [pr, marker] of [
+			[{ isDraft: true }, "Draft"],
+			[{ mergeStateStatus: "BEHIND" }, "Behind base branch"],
+			[{ mergeStateStatus: "UNSTABLE" }, "Checks not passing"],
+			[{ mergeable: "CONFLICTING" }, "Blocked: merge conflicts"],
+			[{ reviewDecision: "REVIEW_REQUIRED" }, "Awaiting required review"],
+		]) {
+			writeFileSync(
+				join(dir, "pr.json"),
+				JSON.stringify([{ ...PR_VIEW, statusCheckRollup: PASSING_ROLLUP, ...pr }]),
+			);
+			await invokePaletteCommand(setup, "pr-sidebar.refresh");
+			await pollFor(setup, (text) => text.includes(marker));
+			spans = await captureSpans(setup);
+			assert.equal(findButton(spans, "Merge"), null, `Merge must hide for ${JSON.stringify(pr)}`);
+			assert.ok(findButton(spans, "Copy URL"), "Copy URL must remain visible");
+		}
+		writeFileSync(
+			join(dir, "pr.json"),
+			JSON.stringify([{ ...PR_VIEW, statusCheckRollup: PASSING_ROLLUP }]),
+		);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("Ready to merge"));
+		spans = await captureSpans(setup);
+		assert.ok(findButton(spans, "Merge"), "Merge must show again once ready");
+	});
+});
+
+test("Merge confirmation can be cancelled without merging", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		harness.setConfirmResult(false);
+		await clickButton(setup, "Merge");
+		assert.equal(harness.dialog.confirms.length, 1);
+		assert.equal(harness.dialog.confirms[0].title, "Merge pull request");
+		assert.ok(harness.dialog.confirms[0].message.includes('Merge PR #42 "Example smoke PR"'));
+		assert.deepEqual(harness.dialog.confirms[0].label, { confirm: "Merge", cancel: "Cancel" });
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			0,
+			"cancel must not invoke gh pr merge",
+		);
+		assert.equal(harness.toasts.length, 0, "cancel must not toast");
+		await clickButton(setup, "Merge");
+		assert.equal(harness.dialog.confirms.length, 2, "Merge must remain available after cancel");
+	});
+});
+
+test("Merge aborts when state changes while confirmation is open", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const releaseConfirm = harness.deferNextConfirm();
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => harness.dialog.confirms.length === 1, "confirmation opened");
+		writeFileSync(
+			join(dir, "pr.json"),
+			JSON.stringify([
+				{
+					...PR_VIEW,
+					title: "Changed while confirming",
+					statusCheckRollup: [
+						...PASSING_ROLLUP,
+						{ __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS" },
+					],
+				},
+			]),
+		);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("Changed while confirming"));
+		releaseConfirm();
+		await setup.flush();
+		await waitForCondition(() => harness.toasts.length > 0, "changed state warning toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "PR changed; confirm Merge again",
+			variant: "warning",
+		});
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			0,
+			"changed state must cancel the confirmed merge",
+		);
+		await clickButton(setup, "Merge");
+		assert.equal(
+			harness.dialog.confirms.length,
+			2,
+			"the fresh state must be mergeable after the cancelled confirmation",
+		);
+	});
+});
+
+test("Merge merges by squash, toasts, refreshes, and clears the card", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const prListCount = () => ghCalls(dir).filter((line) => line.includes("pr list")).length;
+		const prListsBefore = prListCount();
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => harness.toasts.length > 0, "merge success toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "Merged PR #42",
+			variant: "success",
+		});
+		assert.deepEqual(
+			ghCalls(dir).filter((line) => line.includes("pr merge")),
+			["gh-called pr merge 42 --match-head-commit headsha42 --squash --repo github.com/owner/repo"],
+		);
+		await waitForLog(
+			join(dir, "calls.log"),
+			(lines) => lines.filter((line) => line.includes("pr list")).length > prListsBefore,
+			"forced refresh after merge",
+		);
+		writeFileSync(join(dir, "pr.json"), "[]");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("No active pull request"));
+		const spans = await captureSpans(setup);
+		assert.equal(findButton(spans, "Merge"), null, "Merge must hide once the PR clears");
+	});
+});
+
+test("Merge failure toasts and allows retry", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const prListsBefore = ghCalls(dir).filter((line) => line.includes("pr list")).length;
+		writeFileSync(join(dir, "fail-merge"), "1\n");
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => harness.toasts.length > 0, "merge failure toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "Could not merge PR #42",
+			variant: "error",
+		});
+		await waitForLog(
+			join(dir, "calls.log"),
+			(lines) => lines.filter((line) => line.includes("pr list")).length > prListsBefore,
+			"forced refresh after failed merge",
+		);
+		writeFileSync(
+			join(dir, "pr.json"),
+			JSON.stringify([
+				{ ...PR_VIEW, statusCheckRollup: PASSING_ROLLUP, mergeStateStatus: "BEHIND" },
+			]),
+		);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("Behind base branch"));
+		assert.equal(
+			findButton(await captureSpans(setup), "Merge"),
+			null,
+			"a refreshed blocker must keep Merge unavailable after a failed merge",
+		);
+		writeFileSync(
+			join(dir, "pr.json"),
+			JSON.stringify([{ ...PR_VIEW, statusCheckRollup: PASSING_ROLLUP }]),
+		);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("Ready to merge"));
+		rmSync(join(dir, "fail-merge"), { force: true });
+		assert.ok(
+			await clickMergeUntilConfirm(setup, harness, 2),
+			"failure must allow a new confirmation once the forced refresh settles",
+		);
+		await waitForCondition(
+			() => harness.toasts.at(-1)?.message === "Merged PR #42",
+			"retry merge success toast",
+		);
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			2,
+			"retry must issue a second merge call",
+		);
+	});
+});
+
+test("second click while a merge is in flight issues no second merge", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		writeFileSync(join(dir, "hold-merge"), "1\n");
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => existsSync(join(dir, "merge-started")), "merge call started");
+		await clickButton(setup, "Merge");
+		assert.equal(harness.dialog.confirms.length, 1, "in-flight merge must suppress the click");
+		rmSync(join(dir, "hold-merge"), { force: true });
+		await waitForCondition(() => harness.toasts.length > 0, "merge success toast");
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			1,
+			"only one merge call must be issued",
+		);
+	});
+});
+
+test("Merge is disabled on stale data", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		writeFileSync(join(dir, "fail-now"), "1\n");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("STALE"));
+		const spans = await captureSpans(setup);
+		assert.ok(findButton(spans, "Merge"), "Merge must remain visible on stale data");
+		await clickButton(setup, "Merge");
+		assert.equal(harness.dialog.confirms.length, 0, "stale data must not enable merge");
+	});
+});
+
+test("Queued merge is reported as queued and the guard releases after refresh", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		writeFileSync(join(dir, "queue-merge"), "1\n");
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => harness.toasts.length > 0, "queue toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "Queued PR #42 for merge",
+			variant: "success",
+		});
+		harness.setConfirmResult(false);
+		assert.ok(
+			await clickMergeUntilConfirm(setup, harness, 2),
+			"a queued merge must release the guard so it can be attempted again",
+		);
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			1,
+			"cancelled retry must not issue another merge call",
+		);
+	});
+});
+
+test("click during the refresh after a successful merge issues no second merge", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		writeFileSync(join(dir, "hold-list"), "1\n");
+		await clickButton(setup, "Merge");
+		await waitForCondition(
+			() => harness.toasts.at(-1)?.message === "Merged PR #42",
+			"merge success toast",
+		);
+		await waitForCondition(
+			() => existsSync(join(dir, "list-started")),
+			"post-merge refresh started",
+		);
+		await clickButton(setup, "Merge");
+		assert.equal(
+			harness.dialog.confirms.length,
+			1,
+			"the post-success refresh window must suppress a second merge",
+		);
+		rmSync(join(dir, "hold-list"), { force: true });
+		await pollFor(
+			setup,
+			(text) => text.includes("Ready to merge") && !text.includes("Refreshing..."),
+		);
+		await clickButton(setup, "Merge");
+		assert.equal(
+			harness.dialog.confirms.length,
+			1,
+			"a refresh still showing the same PR must not reopen Merge after settlement",
+		);
+		writeFileSync(join(dir, "pr.json"), "[]");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("No active pull request"));
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			1,
+			"only one merge call must be issued",
+		);
+	});
+});
+
+test("a refresh that started before settlement cannot release the merge guard", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		writeFileSync(join(dir, "hold-merge"), "1\n");
+		writeFileSync(join(dir, "hold-list"), "1\n");
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => existsSync(join(dir, "merge-started")), "merge call started");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await waitForCondition(() => existsSync(join(dir, "list-started")), "older refresh started");
+		rmSync(join(dir, "hold-merge"), { force: true });
+		await waitForCondition(
+			() => harness.toasts.at(-1)?.message === "Merged PR #42",
+			"merge success toast",
+		);
+		rmSync(join(dir, "hold-list"), { force: true });
+		await pollFor(
+			setup,
+			(text) => text.includes("Ready to merge") && !text.includes("Refreshing..."),
+		);
+		await clickButton(setup, "Merge");
+		assert.equal(
+			harness.dialog.confirms.length,
+			1,
+			"the older refresh publishing after settlement must not release the guard",
+		);
+		writeFileSync(join(dir, "pr.json"), "[]");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("No active pull request"));
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			1,
+			"only one merge call must be issued",
+		);
+	});
+});
+
+test("Merge is disabled while a refresh is in flight", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		harness.setConfirmResult(false);
+		writeFileSync(join(dir, "hold-list"), "1\n");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await waitForCondition(() => existsSync(join(dir, "list-started")), "refresh started");
+		await pollFor(setup, (text) => text.includes("Refreshing..."));
+		await clickButton(setup, "Merge");
+		assert.equal(harness.dialog.confirms.length, 0, "a refresh in flight must not enable merge");
+		rmSync(join(dir, "hold-list"), { force: true });
+		await pollFor(
+			setup,
+			(text) => text.includes("Ready to merge") && !text.includes("Refreshing..."),
+		);
+		await clickButton(setup, "Merge");
+		assert.equal(harness.dialog.confirms.length, 1, "Merge must re-enable once the refresh lands");
+	});
+});
+
+test("Merge warns and does not merge when confirming while a refresh is in flight", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const releaseConfirm = harness.deferNextConfirm();
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => harness.dialog.confirms.length === 1, "confirmation opened");
+		writeFileSync(join(dir, "hold-list"), "1\n");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await waitForCondition(() => existsSync(join(dir, "list-started")), "refresh started");
+		await pollFor(setup, (text) => text.includes("Refreshing..."));
+		releaseConfirm();
+		await setup.flush();
+		await waitForCondition(() => harness.toasts.length > 0, "refreshing warning toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "PR is refreshing; confirm Merge again",
+			variant: "warning",
+		});
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			0,
+			"confirming while loading must not merge",
+		);
+		rmSync(join(dir, "hold-list"), { force: true });
+		await pollFor(
+			setup,
+			(text) => text.includes("Ready to merge") && !text.includes("Refreshing..."),
+		);
+		harness.setConfirmResult(false);
+		await clickButton(setup, "Merge");
+		assert.equal(
+			harness.dialog.confirms.length,
+			2,
+			"Merge must be confirmable again once the refresh lands",
+		);
 	});
 });
 

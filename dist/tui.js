@@ -12,7 +12,7 @@ import { Plugin } from "opentui:runtime-module:%40opencode%2Fplugin%2Ftui";
 import { useRenderer, useTerminalDimensions } from "opentui:runtime-module:%40opentui%2Fsolid";
 import { CodeRenderable, RGBA, SyntaxStyle, TextAttributes, isRenderable } from "opentui:runtime-module:%40opentui%2Fcore";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "opentui:runtime-module:solid-js";
-import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksSignaturesForRuns, checksStateSignature, ciBarSegments, ciStateOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, FAILED_NAMES_LIMIT, MERGE_TONE, openBrowser, REVIEW_TONE, RERUN_COOLDOWN_MS, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
+import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksSignaturesForRuns, checksStateSignature, ciBarSegments, ciStateOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, FAILED_NAMES_LIMIT, MERGE_TONE, mergeActionState, mergePullRequest, mergeStateSignature, openBrowser, REVIEW_TONE, RERUN_COOLDOWN_MS, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
 const POLL_MS = 5000;
 const CI_TICK_MS = 100;
 const CI_BAR_FALLBACK_WIDTH = 28;
@@ -1055,6 +1055,7 @@ export default Plugin.define({
     });
     const [expanded, setExpanded] = createSignal(true);
     const [rerunGuards, setRerunGuards] = createSignal({});
+    const [mergeGuards, setMergeGuards] = createSignal({});
     const [rerunClock, setRerunClock] = createSignal(0);
     const rerunTimers = new Map();
     let monitor;
@@ -1103,7 +1104,7 @@ export default Plugin.define({
         toast(ok ? "PR URL copied" : "Could not copy PR URL", ok ? "success" : "error");
       }
     }
-    const rerunKeyOf = value => `${directory()}\0${value.url}`;
+    const prKeyOf = value => `${directory()}\0${value.url}`;
     const clearRerunTimer = prKey => {
       const timer = rerunTimers.get(prKey);
       if (timer !== undefined) {
@@ -1131,7 +1132,7 @@ export default Plugin.define({
     function rerunAction() {
       rerunClock();
       const value = pr();
-      const key = value ? rerunKeyOf(value) : "";
+      const key = value ? prKeyOf(value) : "";
       return rerunActionState({
         pr: value,
         prKey: key,
@@ -1227,7 +1228,7 @@ export default Plugin.define({
       runIds,
       baselineSignature
     }) => {
-      if (!current || rerunKeyOf(current) !== targetKey || directory() !== targetDirectory || rerunAction() !== "enabled") {
+      if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory || rerunAction() !== "enabled") {
         return undefined;
       }
       const currentRunIds = rerunRunIdsOf(current);
@@ -1247,7 +1248,7 @@ export default Plugin.define({
         return;
       }
       const targetDirectory = directory();
-      const targetKey = rerunKeyOf(value);
+      const targetKey = prKeyOf(value);
       const baselineSignature = checksStateSignature(value.statusCheckRollup);
       const baselineByRun = checksSignaturesForRuns(value, runIds);
       const confirmed = await context.ui.dialog.confirm({
@@ -1276,6 +1277,134 @@ export default Plugin.define({
         return;
       }
       await startRerun(current, targetDirectory, targetKey, baselineByRun);
+    }
+
+    // A still-pending guard survives branch switches and refreshes until
+    // its merge command settles. A settled guard is released only when a
+    // fresh snapshot no longer shows that PR (merged/cleared or branch
+    // switch): a slower refresh that began before the merge completed
+    // publishes a pre-merge snapshot of the same PR and must not reopen
+    // Merge in the gap before the forced refresh runs. Queued merges
+    // delete the guard at settle time instead (see startMerge).
+    const publish = value => {
+      setState(value);
+      if (value.error !== "") {
+        return;
+      }
+      const key = value.pr ? `${value.directory ?? directory()}\0${value.pr.url}` : "";
+      setMergeGuards(guards => {
+        let next;
+        for (const [guardKey, guard] of Object.entries(guards)) {
+          if (!guard.inFlight && guardKey !== key) {
+            next ??= {
+              ...guards
+            };
+            delete next[guardKey];
+          }
+        }
+        return next ?? guards;
+      });
+    };
+    function mergeAction() {
+      const value = pr();
+      const key = value ? prKeyOf(value) : "";
+      return mergeActionState({
+        pr: value,
+        guard: key ? mergeGuards()[key] : undefined,
+        stale: state().error !== "" || state().loading
+      });
+    }
+    async function merge() {
+      const value = pr();
+      if (!value || mergeAction() !== "enabled") {
+        return;
+      }
+      const targetDirectory = directory();
+      const targetKey = prKeyOf(value);
+      const baselineSignature = mergeStateSignature(value);
+      const confirmed = await context.ui.dialog.confirm({
+        title: "Merge pull request",
+        message: `Merge PR #${value.number} "${clean(value.title)}"?`,
+        label: {
+          confirm: "Merge",
+          cancel: "Cancel"
+        }
+      });
+      if (confirmed !== true || lifecycle.signal.aborted) {
+        return;
+      }
+      const checked = mergeRejection(pr(), targetKey, targetDirectory, baselineSignature);
+      if (checked === undefined) {
+        return;
+      }
+      if (typeof checked === "string") {
+        toast(checked, "warning");
+        return;
+      }
+      await startMerge(checked, targetDirectory, targetKey);
+    }
+
+    // Post-confirmation revalidation: the confirmed PR, a warning toast
+    // message, or undefined when the target changed identity silently
+    // (branch/directory switch) and the caller should just return.
+    const mergeRejection = (current, targetKey, targetDirectory, baselineSignature) => {
+      if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory) {
+        return undefined;
+      }
+      if (mergeStateSignature(current) !== baselineSignature) {
+        return "PR changed; confirm Merge again";
+      }
+      if (mergeAction() !== "enabled") {
+        return state().loading ? "PR is refreshing; confirm Merge again" : "PR changed; confirm Merge again";
+      }
+      return current;
+    };
+    async function startMerge(value, targetDirectory, targetKey) {
+      const guard = {
+        inFlight: true
+      };
+      const releaseGuard = () => setMergeGuards(guards => {
+        if (guards[targetKey] !== guard) {
+          return guards;
+        }
+        const next = {
+          ...guards
+        };
+        delete next[targetKey];
+        return next;
+      });
+      setMergeGuards(guards => ({
+        ...guards,
+        [targetKey]: guard
+      }));
+      try {
+        const output = await mergePullRequest(value, targetDirectory, lifecycle.signal);
+        if (lifecycle.signal.aborted) {
+          return;
+        }
+        if (/queue/i.test(output)) {
+          // Queued, not merged: the PR may still be open after the
+          // refresh, so release immediately instead of settling.
+          releaseGuard();
+          toast(`Queued PR #${value.number} for merge`, "success");
+        } else {
+          setMergeGuards(guards => guards[targetKey] === guard ? {
+            ...guards,
+            [targetKey]: {
+              inFlight: false
+            }
+          } : guards);
+          toast(`Merged PR #${value.number}`, "success");
+        }
+        monitor?.tick(true);
+      } catch {
+        if (lifecycle.signal.aborted) {
+          return;
+        }
+        toast(`Could not merge PR #${value.number}`, "error");
+        releaseGuard();
+        monitor?.tick(true);
+      }
     }
     function openCommentPreview(mode) {
       const value = pr();
@@ -1347,7 +1476,7 @@ export default Plugin.define({
       onMount(() => {
         monitor = createMonitor({
           directory,
-          publish: setState
+          publish
         });
         monitor.tick();
         const timer = setInterval(() => {
@@ -1443,6 +1572,26 @@ export default Plugin.define({
               _$setProp(_el$112, "flexWrap", "wrap");
               _$insert(_el$112, _$createComponent(Show, {
                 get when() {
+                  return pr();
+                },
+                get children() {
+                  return [_$createComponent(ActionButton, {
+                    label: "Copy URL",
+                    get theme() {
+                      return theme();
+                    },
+                    onPress: () => void copy()
+                  }), _$createComponent(ActionButton, {
+                    label: "Open",
+                    get theme() {
+                      return theme();
+                    },
+                    onPress: () => void open()
+                  })];
+                }
+              }), null);
+              _$insert(_el$112, _$createComponent(Show, {
+                get when() {
                   return rerunAction() !== "hidden";
                 },
                 get children() {
@@ -1460,22 +1609,19 @@ export default Plugin.define({
               }), null);
               _$insert(_el$112, _$createComponent(Show, {
                 get when() {
-                  return pr();
+                  return mergeAction() !== "hidden";
                 },
                 get children() {
-                  return [_$createComponent(ActionButton, {
-                    label: "Copy URL",
+                  return _$createComponent(ActionButton, {
+                    label: "Merge",
                     get theme() {
                       return theme();
                     },
-                    onPress: () => void copy()
-                  }), _$createComponent(ActionButton, {
-                    label: "Open",
-                    get theme() {
-                      return theme();
+                    get disabled() {
+                      return mergeAction() === "disabled";
                     },
-                    onPress: () => void open()
-                  })];
+                    onPress: () => void merge()
+                  });
                 }
               }), null);
               return _el$112;
