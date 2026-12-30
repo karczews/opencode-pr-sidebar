@@ -2632,6 +2632,7 @@ test("mergeActionState is enabled only for a ready, fresh, not-in-flight PR", ()
 		mergeActionState({ pr: summaryPR(patch), stale: false, ...extra });
 
 	assert.equal(mergeActionState({ pr: null, stale: false }), "hidden");
+	assert.equal(state({ headRefOid: "" }), "hidden", "an unbindable head must hide Merge");
 	assert.equal(state({}, { stale: true }), "disabled");
 	assert.equal(state({}, { guard }), "disabled");
 	assert.equal(
@@ -2674,6 +2675,7 @@ test("mergeStateSignature changes with merge-relevant state only", () => {
 	assert.notEqual(mergeStateSignature(summaryPR({ mergeable: "UNKNOWN" })), base);
 	assert.notEqual(mergeStateSignature(summaryPR({ reviewDecision: "CHANGES_REQUESTED" })), base);
 	assert.notEqual(mergeStateSignature(summaryPR({ baseRefName: "production" })), base);
+	assert.notEqual(mergeStateSignature(summaryPR({ headRefOid: "def456" })), base);
 	assert.notEqual(
 		mergeStateSignature(
 			summaryPR({

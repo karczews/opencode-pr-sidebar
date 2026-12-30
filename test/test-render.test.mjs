@@ -1404,6 +1404,7 @@ test("Merge failure toasts and allows retry", async () => {
 	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
 		await pollFor(setup, (text) => text.includes("Example smoke PR"));
 		const harness = setup.__harness;
+		const prListsBefore = ghCalls(dir).filter((line) => line.includes("pr list")).length;
 		writeFileSync(join(dir, "fail-merge"), "1\n");
 		await clickButton(setup, "Merge");
 		await waitForCondition(() => harness.toasts.length > 0, "merge failure toast");
@@ -1412,6 +1413,30 @@ test("Merge failure toasts and allows retry", async () => {
 			message: "Could not merge PR #42",
 			variant: "error",
 		});
+		await waitForLog(
+			join(dir, "calls.log"),
+			(lines) => lines.filter((line) => line.includes("pr list")).length > prListsBefore,
+			"forced refresh after failed merge",
+		);
+		writeFileSync(
+			join(dir, "pr.json"),
+			JSON.stringify([
+				{ ...PR_VIEW, statusCheckRollup: PASSING_ROLLUP, mergeStateStatus: "BEHIND" },
+			]),
+		);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("Behind base branch"));
+		assert.equal(
+			findButton(await captureSpans(setup), "Merge"),
+			null,
+			"a refreshed blocker must keep Merge unavailable after a failed merge",
+		);
+		writeFileSync(
+			join(dir, "pr.json"),
+			JSON.stringify([{ ...PR_VIEW, statusCheckRollup: PASSING_ROLLUP }]),
+		);
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("Ready to merge"));
 		rmSync(join(dir, "fail-merge"), { force: true });
 		assert.ok(
 			await clickMergeUntilConfirm(setup, harness, 2),

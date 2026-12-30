@@ -1544,7 +1544,8 @@ export function mergeLineOf(pr) {
     return "Merge status unknown";
 }
 export function mergeActionState({ pr, guard, stale, }) {
-    if (!pr || mergeLineOf(pr) !== "Ready to merge") {
+    if (!pr || mergeLineOf(pr) !== "Ready to merge" || !pr.headRefOid) {
+        // Without a head OID the merge cannot be bound to the confirmed head.
         return "hidden";
     }
     // The server merge state can report CLEAN while a non-required check in
@@ -1566,6 +1567,7 @@ export function mergeStateSignature(pr) {
         pr.mergeable,
         pr.reviewDecision,
         pr.baseRefName,
+        pr.headRefOid,
         checksStateSignature(pr.statusCheckRollup),
     ]);
 }

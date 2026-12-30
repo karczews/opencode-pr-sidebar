@@ -541,7 +541,7 @@ The system SHALL offer a `Merge` card action only when the displayed pull reques
 - **THEN** the merge targets the pull request's repository rather than the checkout's tracking remote.
 
 #### Scenario: Successful merge reported and card refreshed
-- **WHEN** the merge command completes
+- **WHEN** the merge command completes an immediate merge (not a merge-queue acceptance)
 - **THEN** a success toast reports the merge and a forced refresh runs; a successful open-only lookup clears the merged pull request, while a failed refresh retains it as stale data.
 
 #### Scenario: Queued merge reported as queued

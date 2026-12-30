@@ -1971,12 +1971,19 @@ export function mergeActionState({
 }: {
 	pr: Pick<
 		PullRequest,
-		"state" | "isDraft" | "mergeStateStatus" | "mergeable" | "reviewDecision" | "statusCheckRollup"
+		| "state"
+		| "isDraft"
+		| "mergeStateStatus"
+		| "mergeable"
+		| "reviewDecision"
+		| "headRefOid"
+		| "statusCheckRollup"
 	> | null;
 	guard?: MergeGuard;
 	stale: boolean;
 }): MergeActionState {
-	if (!pr || mergeLineOf(pr) !== "Ready to merge") {
+	if (!pr || mergeLineOf(pr) !== "Ready to merge" || !pr.headRefOid) {
+		// Without a head OID the merge cannot be bound to the confirmed head.
 		return "hidden";
 	}
 	// The server merge state can report CLEAN while a non-required check in
@@ -2000,6 +2007,7 @@ export function mergeStateSignature(
 		| "mergeable"
 		| "reviewDecision"
 		| "baseRefName"
+		| "headRefOid"
 		| "statusCheckRollup"
 	>,
 ): string {
@@ -2010,6 +2018,7 @@ export function mergeStateSignature(
 		pr.mergeable,
 		pr.reviewDecision,
 		pr.baseRefName,
+		pr.headRefOid,
 		checksStateSignature(pr.statusCheckRollup),
 	]);
 }
