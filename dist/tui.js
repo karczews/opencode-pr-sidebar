@@ -1342,6 +1342,7 @@ export default Plugin.define({
         return;
       }
       if (mergeAction() !== "enabled") {
+        toast(state().loading ? "PR is refreshing; confirm Merge again" : "PR changed; confirm Merge again", "warning");
         return;
       }
       await startMerge(current, targetDirectory, targetKey);

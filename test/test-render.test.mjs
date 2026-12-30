@@ -1612,6 +1612,45 @@ test("Merge is disabled while a refresh is in flight", async () => {
 	});
 });
 
+test("Merge warns and does not merge when confirming while a refresh is in flight", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		const releaseConfirm = harness.deferNextConfirm();
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => harness.dialog.confirms.length === 1, "confirmation opened");
+		writeFileSync(join(dir, "hold-list"), "1\n");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await waitForCondition(() => existsSync(join(dir, "list-started")), "refresh started");
+		await pollFor(setup, (text) => text.includes("Refreshing..."));
+		releaseConfirm();
+		await setup.flush();
+		await waitForCondition(() => harness.toasts.length > 0, "refreshing warning toast");
+		assert.deepEqual(harness.toasts.at(-1), {
+			title: "Pull Request",
+			message: "PR is refreshing; confirm Merge again",
+			variant: "warning",
+		});
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			0,
+			"confirming while loading must not merge",
+		);
+		rmSync(join(dir, "hold-list"), { force: true });
+		await pollFor(
+			setup,
+			(text) => text.includes("Ready to merge") && !text.includes("Refreshing..."),
+		);
+		harness.setConfirmResult(false);
+		await clickButton(setup, "Merge");
+		assert.equal(
+			harness.dialog.confirms.length,
+			2,
+			"Merge must be confirmable again once the refresh lands",
+		);
+	});
+});
+
 test("open and copy report failures with the URL when launchers are unavailable", async () => {
 	const previousPath = process.env.PATH ?? "";
 	const previousGhMode = process.env.GH_MODE;
