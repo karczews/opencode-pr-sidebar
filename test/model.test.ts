@@ -1972,6 +1972,170 @@ test("checksByStatus groups entries in card order without losing any", () => {
 	});
 });
 
+test("superseded cancelled entries collapse to the latest entry per check (#88)", () => {
+	const cancelled: CheckEntry = {
+		__typename: "CheckRun",
+		name: "check",
+		workflowName: "check",
+		status: "COMPLETED",
+		conclusion: "CANCELLED",
+		startedAt: "2026-12-30T10:21:27Z",
+		completedAt: "2026-12-30T10:21:28Z",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/111/job/1",
+	};
+	const succeeded: CheckEntry = {
+		...cancelled,
+		conclusion: "SUCCESS",
+		startedAt: "2026-12-30T10:21:35Z",
+		completedAt: "2026-12-30T10:22:29Z",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
+	};
+	const lint: CheckEntry = { ...succeeded, name: "lint" };
+	const rollup = [cancelled, succeeded, lint];
+	assert.deepEqual(summarizeChecks(rollup), { passed: 2, failed: 0, pending: 0, skipped: 0 });
+	assert.equal(ciStateOf(summarizeChecks(rollup)), "passing");
+	const grouped = checksByStatus(rollup);
+	assert.deepEqual(
+		grouped.passed.map((check) => checkNameOf(check)),
+		["check", "lint"],
+	);
+	assert.deepEqual(grouped.failed, []);
+	// Array order must not resurrect the superseded entry: recency is by timestamp.
+	assert.deepEqual(summarizeChecks([succeeded, cancelled, lint]), {
+		passed: 2,
+		failed: 0,
+		pending: 0,
+		skipped: 0,
+	});
+	// Slow-cancel: superseded entry completed after the successor did, but started earlier.
+	const slowCancelled: CheckEntry = {
+		...cancelled,
+		startedAt: "2026-12-30T10:00:00Z",
+		completedAt: "2026-12-30T10:30:00Z",
+	};
+	const fastSuccess: CheckEntry = {
+		...succeeded,
+		startedAt: "2026-12-30T10:05:00Z",
+		completedAt: "2026-12-30T10:10:00Z",
+	};
+	assert.deepEqual(summarizeChecks([slowCancelled, fastSuccess]), {
+		passed: 1,
+		failed: 0,
+		pending: 0,
+		skipped: 0,
+	});
+	// A newer genuine failure still wins over an older success.
+	const failedLater: CheckEntry = {
+		...succeeded,
+		conclusion: "FAILURE",
+		startedAt: "2026-12-30T11:00:00Z",
+		completedAt: "2026-12-30T11:01:00Z",
+		detailsUrl: "https://github.com/owner/repo/actions/runs/333/job/3",
+	};
+	assert.deepEqual(summarizeChecks([succeeded, failedLater]), {
+		passed: 0,
+		failed: 1,
+		pending: 0,
+		skipped: 0,
+	});
+	// A pending successor supersedes a completed cancelled predecessor.
+	const pendingLater: CheckEntry = {
+		...cancelled,
+		status: "IN_PROGRESS",
+		conclusion: undefined,
+		startedAt: "2026-12-30T10:25:00Z",
+		completedAt: undefined,
+	};
+	assert.deepEqual(summarizeChecks([cancelled, pendingLater]), {
+		passed: 0,
+		failed: 0,
+		pending: 1,
+		skipped: 0,
+	});
+	// A queued successor has no startedAt yet but still supersedes its predecessor.
+	const queuedLater: CheckEntry = {
+		...cancelled,
+		status: "QUEUED",
+		conclusion: undefined,
+		startedAt: undefined,
+		completedAt: undefined,
+	};
+	assert.deepEqual(summarizeChecks([cancelled, queuedLater]), {
+		passed: 0,
+		failed: 0,
+		pending: 1,
+		skipped: 0,
+	});
+	// Same display name in a different workflow is a distinct check.
+	assert.deepEqual(summarizeChecks([succeeded, { ...succeeded, workflowName: "other" }]), {
+		passed: 2,
+		failed: 0,
+		pending: 0,
+		skipped: 0,
+	});
+});
+
+test("rerunRunIdsOf ignores superseded cancelled runs but keeps a lone cancelled run (#88)", () => {
+	const pr = {
+		url: "https://github.com/owner/repo/pull/42",
+		statusCheckRollup: [
+			{
+				__typename: "CheckRun",
+				name: "check",
+				workflowName: "check",
+				status: "COMPLETED",
+				conclusion: "CANCELLED",
+				startedAt: "2026-12-30T10:21:27Z",
+				completedAt: "2026-12-30T10:21:28Z",
+				detailsUrl: "https://github.com/owner/repo/actions/runs/111/job/1",
+			},
+			{
+				__typename: "CheckRun",
+				name: "check",
+				workflowName: "check",
+				status: "COMPLETED",
+				conclusion: "SUCCESS",
+				startedAt: "2026-12-30T10:21:35Z",
+				completedAt: "2026-12-30T10:22:29Z",
+				detailsUrl: "https://github.com/owner/repo/actions/runs/222/job/2",
+			},
+		],
+	} as unknown as Parameters<typeof rerunRunIdsOf>[0];
+	assert.deepEqual(rerunRunIdsOf(pr), [], "superseded cancelled run is not a rerun target");
+	assert.deepEqual(
+		rerunRunIdsOf({
+			url: pr.url,
+			statusCheckRollup: pr.statusCheckRollup.slice(0, 1),
+		} as unknown as Parameters<typeof rerunRunIdsOf>[0]),
+		[111],
+		"a lone cancelled check stays failed and rerunnable",
+	);
+});
+
+test("parsePRView collapses superseded rollup entries (#88)", () => {
+	const entry = (conclusion: string, startedAt: string, completedAt: string, run: number) => ({
+		__typename: "CheckRun",
+		name: "check",
+		workflowName: "check",
+		status: "COMPLETED",
+		conclusion,
+		startedAt,
+		completedAt,
+		detailsUrl: `https://github.com/owner/repo/actions/runs/${run}/job/1`,
+	});
+	const pr = parsePRView(
+		JSON.stringify({
+			...prViewBase,
+			statusCheckRollup: [
+				entry("CANCELLED", "2026-12-30T10:21:27Z", "2026-12-30T10:21:28Z", 111),
+				entry("SUCCESS", "2026-12-30T10:21:35Z", "2026-12-30T10:22:29Z", 222),
+			],
+		}),
+	);
+	assert.equal(pr.statusCheckRollup.length, 1);
+	assert.equal(pr.statusCheckRollup[0]?.conclusion, "SUCCESS");
+});
+
 test("checkNameOf and checkOutcomeOf render cleaned row text", () => {
 	assert.equal(checkNameOf({ __typename: "CheckRun", name: "  build\tcheck  " }), "build check");
 	assert.equal(checkNameOf({ __typename: "StatusContext", context: "ci/external" }), "ci/external");

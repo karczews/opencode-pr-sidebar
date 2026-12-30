@@ -621,7 +621,7 @@ function parsePRData(data) {
         mergeStateStatus: oneOf(data.mergeStateStatus, MERGE_STATE_STATUSES, "UNKNOWN"),
         mergeable: oneOf(data.mergeable, MERGEABLE_STATES, "UNKNOWN"),
         reviewDecision: oneOf(data.reviewDecision, REVIEW_DECISIONS, ""),
-        statusCheckRollup: rollup,
+        statusCheckRollup: latestChecksOf(rollup),
     };
 }
 export function parsePRView(text) {
@@ -1021,9 +1021,54 @@ export function checkStatusOf(check) {
         ? classifyStatusContext(check)
         : classifyCheckRun(check);
 }
+function checkIdentityOf(check) {
+    return clean(check.name ?? "") || clean(check.context ?? "");
+}
+function checkTimeOf(value) {
+    const time = value ? Date.parse(value) : Number.NaN;
+    return Number.isNaN(time) ? Number.NEGATIVE_INFINITY : time;
+}
+// GitHub returns every attempt in the rollup: a cancelled run cancelled by a
+// newer push sits next to its successful successor under the same name. Keep
+// only the latest attempt per check (type + workflow + name/context), picked
+// by startedAt then completedAt (a successor always starts after the attempt
+// it supersedes, even when a slow cancellation completes after it succeeded).
+// Entries without a name/context have no identity to collapse on and are kept.
+export function latestChecksOf(rollup) {
+    const winnerByKey = new Map();
+    rollup.forEach((check, index) => {
+        const identity = checkIdentityOf(check);
+        if (!identity) {
+            return;
+        }
+        const key = JSON.stringify([check.__typename ?? "", clean(check.workflowName ?? ""), identity]);
+        const current = winnerByKey.get(key);
+        const existing = current === undefined ? undefined : rollup[current];
+        if (existing === undefined) {
+            winnerByKey.set(key, index);
+            return;
+        }
+        const existingStarted = checkTimeOf(existing.startedAt);
+        // A queued successor has no startedAt yet, so it would lose to the timed
+        // attempt it supersedes; rank a pending untimed entry above a timed one.
+        // (Both untimed keeps the position tiebreak below, e.g. StatusContext.)
+        const started = !check.startedAt &&
+            existingStarted !== Number.NEGATIVE_INFINITY &&
+            checkStatusOf(check) === "pending"
+            ? Number.POSITIVE_INFINITY
+            : checkTimeOf(check.startedAt);
+        if (started > existingStarted ||
+            (started === existingStarted &&
+                checkTimeOf(check.completedAt) >= checkTimeOf(existing.completedAt))) {
+            winnerByKey.set(key, index);
+        }
+    });
+    const winners = new Set(winnerByKey.values());
+    return rollup.filter((check, index) => winners.has(index) || checkIdentityOf(check) === "");
+}
 export function summarizeChecks(rollup) {
     const counts = { passed: 0, failed: 0, pending: 0, skipped: 0 };
-    for (const check of rollup) {
+    for (const check of latestChecksOf(rollup)) {
         counts[checkStatusOf(check)]++;
     }
     return counts;
@@ -1035,7 +1080,7 @@ export function checksByStatus(rollup) {
         pending: [],
         skipped: [],
     };
-    for (const check of rollup) {
+    for (const check of latestChecksOf(rollup)) {
         grouped[checkStatusOf(check)].push(check);
     }
     return grouped;
@@ -1225,7 +1270,7 @@ export function rerunRunIdsOf(pr) {
     const repo = context.path.toLowerCase();
     const ids = [];
     const seen = new Set();
-    for (const check of pr.statusCheckRollup) {
+    for (const check of latestChecksOf(pr.statusCheckRollup)) {
         if (checkStatusOf(check) !== "failed" || check.__typename === "StatusContext") {
             continue;
         }
@@ -1343,7 +1388,7 @@ function isFailedCheckRun(check) {
     return checkStatusOf(check) === "failed" && check.__typename !== "StatusContext";
 }
 function hasFailedCheckRun(rollup) {
-    return rollup.some(isFailedCheckRun);
+    return latestChecksOf(rollup).some(isFailedCheckRun);
 }
 function jobIdOf(url) {
     if (!url) {
