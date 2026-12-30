@@ -107,12 +107,7 @@ export type PullRequest = {
 type BasePullRequest = Omit<PullRequest, "unresolvedThreads" | "totalComments" | "preview">;
 
 export type FetchErrorKind =
-	| "absent"
-	| "cli-missing"
-	| "auth"
-	| "rate-limit"
-	| "no-github-remote"
-	| "refresh-failed";
+	"absent" | "cli-missing" | "auth" | "rate-limit" | "no-github-remote" | "refresh-failed";
 
 export const PR_LIST_FIELDS = [
 	"url",
@@ -273,14 +268,10 @@ function parseConfigEntry(line: string): { key: string; value: string } | null {
 }
 
 export type TrackedRepository =
-	| { status: "none" }
-	| { status: "unresolved" }
-	| { status: "resolved"; repository: string };
+	{ status: "none" } | { status: "unresolved" } | { status: "resolved"; repository: string };
 
 type TrackedRepositoryConfig =
-	| { status: "none" }
-	| { status: "direct"; value: string }
-	| { status: "remote"; name: string };
+	{ status: "none" } | { status: "direct"; value: string } | { status: "remote"; name: string };
 
 function parseTrackedRepositoryConfig(output: string, branch: string): TrackedRepositoryConfig {
 	const remotes = new Set<string>();
