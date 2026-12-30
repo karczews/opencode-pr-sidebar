@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/karczews/opencode-pr-sidebar/compare/v0.8.2...v0.9.0) (2026-12-30)
+
+
+### Features
+
+* **pr-sidebar:** add Merge button when PR is ready to merge ([#100](https://github.com/karczews/opencode-pr-sidebar/issues/100)) ([95c9c30](https://github.com/karczews/opencode-pr-sidebar/commit/95c9c30dda81d4b3361ff16761027ff042a46bef))
+
 ## [0.8.2](https://github.com/karczews/opencode-pr-sidebar/compare/v0.8.1...v0.8.2) (2026-12-30)
 
 

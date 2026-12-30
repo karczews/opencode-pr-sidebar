@@ -1,6 +1,6 @@
 {
 	"name": "opencode2-pr-sidebar",
-	"version": "0.8.2",
+	"version": "0.9.0",
 	"private": false,
 	"type": "module",
 	"description": "OpenCode TUI plugin for tracking GitHub pull requests, CI checks, review comments and merge readiness directly in the sidebar.",
