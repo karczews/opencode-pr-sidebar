@@ -1502,7 +1502,7 @@ test("Queued merge is reported as queued and the guard releases after refresh", 
 		harness.setConfirmResult(false);
 		assert.ok(
 			await clickMergeUntilConfirm(setup, harness, 2),
-			"a refresh still showing the PR open must release the settled guard",
+			"a queued merge must release the guard so it can be attempted again",
 		);
 		assert.equal(
 			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
@@ -1533,11 +1533,56 @@ test("click during the refresh after a successful merge issues no second merge",
 			"the post-success refresh window must suppress a second merge",
 		);
 		rmSync(join(dir, "hold-list"), { force: true });
-		harness.setConfirmResult(false);
-		assert.ok(
-			await clickMergeUntilConfirm(setup, harness, 2),
-			"the settled guard must release once the refresh lands",
+		await pollFor(
+			setup,
+			(text) => text.includes("Ready to merge") && !text.includes("Refreshing..."),
 		);
+		await clickButton(setup, "Merge");
+		assert.equal(
+			harness.dialog.confirms.length,
+			1,
+			"a refresh still showing the same PR must not reopen Merge after settlement",
+		);
+		writeFileSync(join(dir, "pr.json"), "[]");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("No active pull request"));
+		assert.equal(
+			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
+			1,
+			"only one merge call must be issued",
+		);
+	});
+});
+
+test("a refresh that started before settlement cannot release the merge guard", async () => {
+	await runCase({ pr: { statusCheckRollup: PASSING_ROLLUP } }, async (setup, { dir }) => {
+		await pollFor(setup, (text) => text.includes("Example smoke PR"));
+		const harness = setup.__harness;
+		writeFileSync(join(dir, "hold-merge"), "1\n");
+		writeFileSync(join(dir, "hold-list"), "1\n");
+		await clickButton(setup, "Merge");
+		await waitForCondition(() => existsSync(join(dir, "merge-started")), "merge call started");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await waitForCondition(() => existsSync(join(dir, "list-started")), "older refresh started");
+		rmSync(join(dir, "hold-merge"), { force: true });
+		await waitForCondition(
+			() => harness.toasts.at(-1)?.message === "Merged PR #42",
+			"merge success toast",
+		);
+		rmSync(join(dir, "hold-list"), { force: true });
+		await pollFor(
+			setup,
+			(text) => text.includes("Ready to merge") && !text.includes("Refreshing..."),
+		);
+		await clickButton(setup, "Merge");
+		assert.equal(
+			harness.dialog.confirms.length,
+			1,
+			"the older refresh publishing after settlement must not release the guard",
+		);
+		writeFileSync(join(dir, "pr.json"), "[]");
+		await invokePaletteCommand(setup, "pr-sidebar.refresh");
+		await pollFor(setup, (text) => text.includes("No active pull request"));
 		assert.equal(
 			ghCalls(dir).filter((line) => line.includes("pr merge")).length,
 			1,

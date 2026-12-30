@@ -1960,7 +1960,6 @@ export function mergeLineOf(
 
 export type MergeGuard = {
 	inFlight: boolean;
-	settledAt?: number;
 };
 
 export type MergeActionState = "hidden" | "disabled" | "enabled";

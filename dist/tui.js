@@ -1280,20 +1280,22 @@ export default Plugin.define({
     }
 
     // A still-pending guard survives branch switches and refreshes until
-    // its merge command settles. A settled guard is released only by a
-    // snapshot fetched after settlement (the forced post-merge refresh):
-    // a slower refresh that began before the merge, or a loading-only
-    // emission carrying the previous fetchedAt, must not reopen Merge in
-    // the gap before that forced refresh publishes.
+    // its merge command settles. A settled guard is released only when a
+    // fresh snapshot no longer shows that PR (merged/cleared or branch
+    // switch): a slower refresh that began before the merge completed
+    // publishes a pre-merge snapshot of the same PR and must not reopen
+    // Merge in the gap before the forced refresh runs. Queued merges
+    // delete the guard at settle time instead (see startMerge).
     const publish = value => {
       setState(value);
       if (value.error !== "") {
         return;
       }
+      const key = value.pr ? `${value.directory ?? directory()}\0${value.pr.url}` : "";
       setMergeGuards(guards => {
         let next;
         for (const [guardKey, guard] of Object.entries(guards)) {
-          if (!guard.inFlight && value.fetchedAt >= (guard.settledAt ?? 0)) {
+          if (!guard.inFlight && guardKey !== key) {
             next ??= {
               ...guards
             };
@@ -1348,6 +1350,16 @@ export default Plugin.define({
       const guard = {
         inFlight: true
       };
+      const releaseGuard = () => setMergeGuards(guards => {
+        if (guards[targetKey] !== guard) {
+          return guards;
+        }
+        const next = {
+          ...guards
+        };
+        delete next[targetKey];
+        return next;
+      });
       setMergeGuards(guards => ({
         ...guards,
         [targetKey]: guard
@@ -1357,30 +1369,27 @@ export default Plugin.define({
         if (lifecycle.signal.aborted) {
           return;
         }
-        setMergeGuards(guards => guards[targetKey] === guard ? {
-          ...guards,
-          [targetKey]: {
-            inFlight: false,
-            settledAt: Date.now()
-          }
-        } : guards);
-        toast(/queue/i.test(output) ? `Queued PR #${value.number} for merge` : `Merged PR #${value.number}`, "success");
+        if (/queue/i.test(output)) {
+          // Queued, not merged: the PR may still be open after the
+          // refresh, so release immediately instead of settling.
+          releaseGuard();
+          toast(`Queued PR #${value.number} for merge`, "success");
+        } else {
+          setMergeGuards(guards => guards[targetKey] === guard ? {
+            ...guards,
+            [targetKey]: {
+              inFlight: false
+            }
+          } : guards);
+          toast(`Merged PR #${value.number}`, "success");
+        }
         monitor?.tick(true);
       } catch {
         if (lifecycle.signal.aborted) {
           return;
         }
         toast(`Could not merge PR #${value.number}`, "error");
-        setMergeGuards(guards => {
-          if (guards[targetKey] !== guard) {
-            return guards;
-          }
-          const next = {
-            ...guards
-          };
-          delete next[targetKey];
-          return next;
-        });
+        releaseGuard();
         monitor?.tick(true);
       }
     }
