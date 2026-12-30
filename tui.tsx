@@ -1231,6 +1231,10 @@ export default Plugin.define({
 							</Show>
 							<Show when={rerunAction() !== "hidden" || Boolean(pr())}>
 								<box flexDirection="row" gap={1} flexWrap="wrap">
+									<Show when={pr()}>
+										<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
+										<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
+									</Show>
 									<Show when={rerunAction() !== "hidden"}>
 										<ActionButton
 											label="Rerun"
@@ -1239,17 +1243,13 @@ export default Plugin.define({
 											onPress={() => void rerun()}
 										/>
 									</Show>
-									<Show when={pr()}>
-										<ActionButton label="Copy URL" theme={theme()} onPress={() => void copy()} />
-										<ActionButton label="Open" theme={theme()} onPress={() => void open()} />
-										<Show when={mergeAction() !== "hidden"}>
-											<ActionButton
-												label="Merge"
-												theme={theme()}
-												disabled={mergeAction() === "disabled"}
-												onPress={() => void merge()}
-											/>
-										</Show>
+									<Show when={mergeAction() !== "hidden"}>
+										<ActionButton
+											label="Merge"
+											theme={theme()}
+											disabled={mergeAction() === "disabled"}
+											onPress={() => void merge()}
+										/>
 									</Show>
 								</box>
 							</Show>

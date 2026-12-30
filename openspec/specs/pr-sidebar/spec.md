@@ -459,7 +459,7 @@ The system SHALL offer a `Rerun` card action only when the displayed pull reques
 
 #### Scenario: Rerun appears for failed Actions checks
 - **WHEN** the displayed pull request has one or more failed GitHub Actions checks with resolvable workflow runs
-- **THEN** the expanded card footer shows `Rerun` alongside `Copy URL` and `Open`, before `Copy URL`.
+- **THEN** the expanded card footer shows `Rerun` alongside `Copy URL` and `Open`, after `Open`.
 
 #### Scenario: Rerun hidden without rerunnable failures
 - **WHEN** the pull request has no failed checks, only passed, pending, or skipped checks, or only failed checks that cannot be rerun through GitHub Actions

@@ -98,7 +98,9 @@ surface beyond yes/no confirm). Repositories that disallow squash
 fail with an error toast; merging there stays a GitHub-UI action.
 
 **Placement and post-merge refresh.**
-`Merge` renders after `Open` in the footer row. Success path: success
+`Merge` renders last in the footer row, after `Open`; `Rerun` moved
+from first to just before `Merge`, so both state-changing actions sit
+at the right end. Success path: success
 toast, then `monitor.tick(true)` (forced, bypassing the throttle) so
 the card clears promptly instead of lingering up to a throttle window
 showing a mergeable PR that no longer exists.

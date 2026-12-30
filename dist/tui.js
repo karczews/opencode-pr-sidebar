@@ -1539,6 +1539,26 @@ export default Plugin.define({
               _$setProp(_el$112, "flexWrap", "wrap");
               _$insert(_el$112, _$createComponent(Show, {
                 get when() {
+                  return pr();
+                },
+                get children() {
+                  return [_$createComponent(ActionButton, {
+                    label: "Copy URL",
+                    get theme() {
+                      return theme();
+                    },
+                    onPress: () => void copy()
+                  }), _$createComponent(ActionButton, {
+                    label: "Open",
+                    get theme() {
+                      return theme();
+                    },
+                    onPress: () => void open()
+                  })];
+                }
+              }), null);
+              _$insert(_el$112, _$createComponent(Show, {
+                get when() {
                   return rerunAction() !== "hidden";
                 },
                 get children() {
@@ -1556,38 +1576,19 @@ export default Plugin.define({
               }), null);
               _$insert(_el$112, _$createComponent(Show, {
                 get when() {
-                  return pr();
+                  return mergeAction() !== "hidden";
                 },
                 get children() {
-                  return [_$createComponent(ActionButton, {
-                    label: "Copy URL",
+                  return _$createComponent(ActionButton, {
+                    label: "Merge",
                     get theme() {
                       return theme();
                     },
-                    onPress: () => void copy()
-                  }), _$createComponent(ActionButton, {
-                    label: "Open",
-                    get theme() {
-                      return theme();
+                    get disabled() {
+                      return mergeAction() === "disabled";
                     },
-                    onPress: () => void open()
-                  }), _$createComponent(Show, {
-                    get when() {
-                      return mergeAction() !== "hidden";
-                    },
-                    get children() {
-                      return _$createComponent(ActionButton, {
-                        label: "Merge",
-                        get theme() {
-                          return theme();
-                        },
-                        get disabled() {
-                          return mergeAction() === "disabled";
-                        },
-                        onPress: () => void merge()
-                      });
-                    }
-                  })];
+                    onPress: () => void merge()
+                  });
                 }
               }), null);
               return _el$112;
