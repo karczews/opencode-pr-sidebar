@@ -1067,25 +1067,39 @@ export default Plugin.define({
 			if (confirmed !== true || lifecycle.signal.aborted) {
 				return;
 			}
-			const current = pr();
-			if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory) {
+			const checked = mergeRejection(pr(), targetKey, targetDirectory, baselineSignature);
+			if (checked === undefined) {
 				return;
+			}
+			if (typeof checked === "string") {
+				toast(checked, "warning");
+				return;
+			}
+			await startMerge(checked, targetDirectory, targetKey);
+		}
+
+		// Post-confirmation revalidation: the confirmed PR, a warning toast
+		// message, or undefined when the target changed identity silently
+		// (branch/directory switch) and the caller should just return.
+		const mergeRejection = (
+			current: PullRequest | null,
+			targetKey: string,
+			targetDirectory: string,
+			baselineSignature: string,
+		): PullRequest | string | undefined => {
+			if (!current || prKeyOf(current) !== targetKey || directory() !== targetDirectory) {
+				return undefined;
 			}
 			if (mergeStateSignature(current) !== baselineSignature) {
-				toast("PR changed; confirm Merge again", "warning");
-				return;
+				return "PR changed; confirm Merge again";
 			}
 			if (mergeAction() !== "enabled") {
-				toast(
-					state().loading
-						? "PR is refreshing; confirm Merge again"
-						: "PR changed; confirm Merge again",
-					"warning",
-				);
-				return;
+				return state().loading
+					? "PR is refreshing; confirm Merge again"
+					: "PR changed; confirm Merge again";
 			}
-			await startMerge(current, targetDirectory, targetKey);
-		}
+			return current;
+		};
 
 		async function startMerge(value: PullRequest, targetDirectory: string, targetKey: string) {
 			const guard: MergeGuard = { inFlight: true };
