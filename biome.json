@@ -91,7 +91,14 @@
 										"message": "Use bare package specifiers, not relative node_modules paths."
 									},
 									{
-										"group": ["solid-js", "@opentui/*", "@opencode/*"],
+										"group": [
+											"solid-js",
+											"solid-js/**",
+											"@opentui/*",
+											"@opentui/**",
+											"@opencode/*",
+											"@opencode/**"
+										],
 										"message": "Keep model.ts headless; put UI/host imports in tui.tsx."
 									}
 								]
@@ -111,8 +118,11 @@
 							"options": {
 								"paths": {
 									"node:child_process": "Keep process spawning in model.ts.",
+									"child_process": "Keep process spawning in model.ts.",
 									"node:fs": "Keep filesystem access in model.ts.",
-									"node:fs/promises": "Keep filesystem access in model.ts."
+									"fs": "Keep filesystem access in model.ts.",
+									"node:fs/promises": "Keep filesystem access in model.ts.",
+									"fs/promises": "Keep filesystem access in model.ts."
 								},
 								"patterns": [
 									{
