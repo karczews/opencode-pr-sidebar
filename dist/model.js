@@ -12,7 +12,7 @@ const MERGE_STATE_STATUSES = [
     "UNSTABLE",
 ];
 const MERGEABLE_STATES = ["MERGEABLE", "CONFLICTING", "UNKNOWN"];
-export const PR_LIST_FIELDS = [
+const PR_LIST_FIELDS = [
     "url",
     "number",
     "title",
@@ -219,10 +219,10 @@ export async function fetchActivePR(directory, branch, signal, execute = run) {
         PR_LIST_FIELDS,
     ], { cwd: directory, signal, maxBuffer: PR_LIST_MAX_BUFFER_BYTES });
 }
-export const DETAIL_CONTEXT_LIMIT = 100;
-export const DETAIL_ANNOTATION_LIMIT = 3;
-export const DETAIL_STEP_LIMIT = 20;
-export const DETAIL_PAGE_LIMIT = 3;
+const DETAIL_CONTEXT_LIMIT = 100;
+const DETAIL_ANNOTATION_LIMIT = 3;
+const DETAIL_STEP_LIMIT = 20;
+const DETAIL_PAGE_LIMIT = 3;
 const DETAIL_MESSAGE_LIMIT = 300;
 export const COMMENT_PAGE_SIZE = 100;
 export const REVIEW_PAGE_SIZE = 100;
@@ -1046,7 +1046,7 @@ function recencyRankOf(check) {
 // by startedAt then completedAt (a successor always starts after the attempt
 // it supersedes, even when a slow cancellation completes after it succeeded).
 // Entries without a name/context have no identity to collapse on and are kept.
-export function latestChecksOf(rollup) {
+function latestChecksOf(rollup) {
     const winnerByKey = new Map();
     rollup.forEach((check, index) => {
         if (!hasCheckIdentity(check)) {
@@ -1629,7 +1629,7 @@ export function summarize(pr) {
 }
 const GITHUB_THROTTLE_MS = 60_000;
 const GITHUB_ACTIVITY_THROTTLE_MS = 10_000;
-export const displayError = {
+const displayError = {
     absent: "PR refresh failed",
     "cli-missing": "GitHub CLI unavailable",
     auth: "GitHub authentication required",
@@ -1637,6 +1637,7 @@ export const displayError = {
     "no-github-remote": "No GitHub remote configured",
     "refresh-failed": "PR refresh failed",
 };
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: tracked baseline (178 lines); extract helpers when touched
 export function createMonitor({ directory, publish, execute = run, now = Date.now, }) {
     let current = {
         pr: null,
