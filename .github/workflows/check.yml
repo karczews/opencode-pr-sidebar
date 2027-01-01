@@ -217,8 +217,8 @@ jobs:
 
   # Single required status check for branch protection: add or remove jobs
   # from `needs` without changing repository settings.
-  gate:
-    name: gate
+  pr-gate:
+    name: pr-gate
     if: always()
     needs:
       - check
