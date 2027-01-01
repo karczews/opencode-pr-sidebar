@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import "./helpers/host-modules.mjs";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -302,30 +303,6 @@ function gitCalls(dir) {
 	return readLogLines(join(dir, "git-calls.log"));
 }
 
-async function compilePlugin(outDir) {
-	mkdirSync(outDir, { recursive: true });
-	const { transformSolidSource } = await import(
-		"../node_modules/@opentui/solid/scripts/solid-transform.js"
-	);
-	const { readFileSync } = await import("node:fs");
-	const transformed = await transformSolidSource(readFileSync(join(root, "tui.tsx"), "utf8"), {
-		filename: "tui.tsx",
-	});
-	writeFileSync(join(outDir, "tui.js"), transformed.replaceAll('"./model.ts"', '"./model.js"'));
-	const compiled = spawnSync(
-		process.execPath,
-		[
-			join(root, "node_modules", "typescript", "bin", "tsc"),
-			"-p",
-			join(root, "tsconfig.dist.json"),
-			"--outDir",
-			outDir,
-		],
-		{ cwd: root },
-	);
-	assert.equal(compiled.status, 0, compiled.stderr.toString() || compiled.stdout.toString());
-}
-
 // Distinct, non-white colors for the text tokens the card picks by tone, so render
 // tests can tell the tones apart; every other token except the link stays white.
 const TONE_RGB = {
@@ -424,8 +401,7 @@ function makeTheme(RGBA) {
 
 async function setupPlugin(directory, toasts = []) {
 	const { RGBA } = await import("@opentui/core");
-	const outDir = join(root, ".tmp-render");
-	const plugin = (await import(`${pathToFileURL(join(outDir, "tui.js")).href}?x=${Date.now()}`))
+	const plugin = (await import(`${pathToFileURL(join(root, "dist/tui.js")).href}?x=${Date.now()}`))
 		.default;
 	const slots = [];
 	const layers = [];
@@ -765,7 +741,6 @@ async function runCase(options, fn) {
 	const previousGhMode = process.env.GH_MODE;
 	const { dir, repoDir, bin } = setupWorktree(options);
 	try {
-		await compilePlugin(join(root, ".tmp-render"));
 		if (options.gh === "missing") {
 			process.env.PATH = bin;
 		} else {
@@ -1657,7 +1632,6 @@ test("open and copy report failures with the URL when launchers are unavailable"
 	const previousDisplay = process.env.DISPLAY;
 	const { dir, repoDir, bin } = setupWorktree();
 	try {
-		await compilePlugin(join(root, ".tmp-render"));
 		// Shadow the launchers with failing stubs so nothing opens or copies.
 		for (const launcher of ["open", "xdg-open", "pbcopy", "clip", "wl-copy", "xclip"]) {
 			writeFileSync(join(bin, launcher), "#!/bin/sh\nexit 1\n", {
