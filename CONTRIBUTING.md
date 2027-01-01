@@ -2,7 +2,8 @@
 
 ## Checks
 
-Run `npm run check` before pushing: format, lint, typecheck, model tests,
+Run `npm run check` before pushing: Biome check (format, lint, import
+sorting), typecheck, import check, dist verification, model tests,
 registration and headless render tests. Use Conventional Commits for commits
 and PR titles (`type(scope): subject`, lowercase imperative subject).
 

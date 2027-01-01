@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { realpathSync } from "node:fs";
 
 // Gates `npm audit` on moderate+ findings except those listed in
 // audit-exceptions.json with a justification. An allowlisted advisory can
