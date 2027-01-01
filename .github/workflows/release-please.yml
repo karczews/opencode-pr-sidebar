@@ -19,6 +19,7 @@ jobs:
   release:
     name: release-please
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       HAS_SHIP_IT_SQUIRREL_CREDENTIALS: ${{ vars.SHIP_IT_SQUIRREL_CLIENT_ID != '' && secrets.SHIP_IT_SQUIRREL_PRIVATE_KEY != '' }}
     outputs:
@@ -95,6 +96,7 @@ jobs:
     # already in package.json (e.g. bootstrapping the first npm release).
     if: needs.release.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       id-token: write # OIDC for npm trusted publishing (provenance is automatic)
@@ -123,8 +125,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify committed dist
-        run: npm run verify:dist
+      - name: Run checks
+        run: npm run check
+
+      - name: Audit production dependencies
+        run: npm run check:audit
 
       # No token: the CLI detects GitHub's OIDC token via id-token: write.
       # Provenance is generated automatically for public repos/packages.

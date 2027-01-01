@@ -1,9 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { transformSolidSource } from "../node_modules/@opentui/solid/scripts/solid-transform.js";
 
-const root = dirname(dirname(new URL(import.meta.url).pathname));
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const dist = join(root, "dist");
 
 // The packaged host does not rewrite bare specifiers for files under
@@ -29,6 +30,11 @@ for (const [bare, virtual] of runtimeModules) {
 	output = output.replace(pattern, `$1${virtual}$2`);
 }
 mkdirSync(dist, { recursive: true });
+for (const f of readdirSync(dist)) {
+	if (f.endsWith(".js")) {
+		rmSync(join(dist, f));
+	}
+}
 writeFileSync(join(dist, "tui.js"), output);
 
 // Compiles model.ts to dist via tsconfig.dist.json. TS 7 errors when a
