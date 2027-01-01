@@ -23,9 +23,17 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          main_ts="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.commit.committer.date')"
           numbers="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
-            --author "dependabot[bot]" --json number,mergeStateStatus \
+            --author "dependabot[bot]" --limit 1000 --json number,mergeStateStatus \
             --jq '.[] | select(.mergeStateStatus == "BEHIND") | .number')"
           for pr in $numbers; do
+            last_nudge="$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate \
+              --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("@dependabot rebase"))) | .created_at' \
+              | sort | tail -n1)"
+            if [ -n "$last_nudge" ] && [[ "$last_nudge" > "$main_ts" ]]; then
+              echo "PR #$pr already nudged at $last_nudge (main at $main_ts)"
+              continue
+            fi
             gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body "@dependabot rebase"
           done
