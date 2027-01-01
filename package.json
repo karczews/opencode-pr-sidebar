@@ -47,7 +47,7 @@
 		"check:audit": "node scripts/check-audit.mjs",
 		"check:audit:all": "node scripts/check-audit.mjs --include-dev",
 		"typecheck": "tsc --noEmit",
-		"test": "node --conditions=browser --test --test-timeout=120000 \"test/*.test.ts\" \"test/*.test.mjs\"",
+		"test": "node --conditions=browser --test --test-timeout=120000 \"test/**/*.test.ts\" \"test/**/*.test.mjs\"",
 		"check": "npm run lint && npm run check:imports && npm run typecheck && npm run verify:dist && npm test",
 		"compile": "node scripts/compile.mjs",
 		"verify:dist": "npm run compile && git diff --exit-code -- dist"
