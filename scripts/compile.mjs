@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+// biome-ignore lint/style/noRestrictedImports: @opentui/solid does not export solid-transform in package.json exports
 import { transformSolidSource } from "../node_modules/@opentui/solid/scripts/solid-transform.js";
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));

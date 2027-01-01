@@ -17,7 +17,7 @@ export type CheckEntry = {
 	failedStep?: string;
 };
 
-export type CheckAnnotationLevel = "FAILURE" | "WARNING" | "NOTICE" | "NEUTRAL";
+type CheckAnnotationLevel = "FAILURE" | "WARNING" | "NOTICE" | "NEUTRAL";
 
 export type CheckAnnotation = {
 	level: CheckAnnotationLevel;
@@ -26,7 +26,7 @@ export type CheckAnnotation = {
 	path?: string;
 };
 
-export type CheckDetail = {
+type CheckDetail = {
 	detailsUrl?: string;
 	databaseId?: number;
 	annotations: CheckAnnotation[];
@@ -48,22 +48,22 @@ const MERGE_STATE_STATUSES = [
 	"UNKNOWN",
 	"UNSTABLE",
 ] as const;
-export type MergeStateStatus = (typeof MERGE_STATE_STATUSES)[number];
+type MergeStateStatus = (typeof MERGE_STATE_STATUSES)[number];
 
 const MERGEABLE_STATES = ["MERGEABLE", "CONFLICTING", "UNKNOWN"] as const;
-export type Mergeable = (typeof MERGEABLE_STATES)[number];
+type Mergeable = (typeof MERGEABLE_STATES)[number];
 
-export type PreviewComment = {
+type PreviewComment = {
 	author: string;
 	createdAt: string;
 	body: string;
 };
 
-export type PreviewReview = PreviewComment & {
+type PreviewReview = PreviewComment & {
 	state: string;
 };
 
-export type PreviewThread = {
+type PreviewThread = {
 	path: string;
 	isResolved: boolean;
 	comments: PreviewComment[];
@@ -107,10 +107,10 @@ export type PullRequest = {
 
 type BasePullRequest = Omit<PullRequest, "unresolvedThreads" | "totalComments" | "preview">;
 
-export type FetchErrorKind =
+type FetchErrorKind =
 	"absent" | "cli-missing" | "auth" | "rate-limit" | "no-github-remote" | "refresh-failed";
 
-export const PR_LIST_FIELDS = [
+const PR_LIST_FIELDS = [
 	"url",
 	"number",
 	"title",
@@ -269,7 +269,7 @@ function parseConfigEntry(line: string): { key: string; value: string } | null {
 	return { key: line.slice(0, space), value: line.slice(space + 1).trim() };
 }
 
-export type TrackedRepository =
+type TrackedRepository =
 	{ status: "none" } | { status: "unresolved" } | { status: "resolved"; repository: string };
 
 type TrackedRepositoryConfig =
@@ -375,10 +375,10 @@ export async function fetchActivePR(
 	);
 }
 
-export const DETAIL_CONTEXT_LIMIT = 100;
-export const DETAIL_ANNOTATION_LIMIT = 3;
-export const DETAIL_STEP_LIMIT = 20;
-export const DETAIL_PAGE_LIMIT = 3;
+const DETAIL_CONTEXT_LIMIT = 100;
+const DETAIL_ANNOTATION_LIMIT = 3;
+const DETAIL_STEP_LIMIT = 20;
+const DETAIL_PAGE_LIMIT = 3;
 
 const DETAIL_MESSAGE_LIMIT = 300;
 
@@ -773,7 +773,7 @@ export function cleanBody(value: unknown): string {
 	);
 }
 
-export type PRRef = {
+type PRRef = {
 	owner: string;
 	repo: string;
 	number: number;
@@ -1371,7 +1371,7 @@ function recencyRankOf(check: CheckEntry): number {
 // by startedAt then completedAt (a successor always starts after the attempt
 // it supersedes, even when a slow cancellation completes after it succeeded).
 // Entries without a name/context have no identity to collapse on and are kept.
-export function latestChecksOf(rollup: CheckEntry[]): CheckEntry[] {
+function latestChecksOf(rollup: CheckEntry[]): CheckEntry[] {
 	const winnerByKey = new Map<string, number>();
 	rollup.forEach((check, index) => {
 		if (!hasCheckIdentity(check)) {
@@ -1426,7 +1426,7 @@ export function checksByStatus(rollup: CheckEntry[]): Record<CheckStatus, CheckE
 	return grouped;
 }
 
-export type CiState = "none" | "running" | "failing" | "passing";
+type CiState = "none" | "running" | "failing" | "passing";
 
 export function ciStateOf(counts: CheckCounts): CiState {
 	const total = counts.passed + counts.failed + counts.pending + counts.skipped;
@@ -1442,7 +1442,7 @@ export function ciStateOf(counts: CheckCounts): CiState {
 	return "passing";
 }
 
-export type CiBarSegment = {
+type CiBarSegment = {
 	status: CheckStatus;
 	cells: number;
 };
@@ -1584,7 +1584,7 @@ export type RerunGuard = {
 	inFlight: boolean;
 };
 
-export type RerunActionState = "hidden" | "disabled" | "enabled";
+type RerunActionState = "hidden" | "disabled" | "enabled";
 
 export type RerunResult = {
 	requested: number[];
@@ -1962,7 +1962,7 @@ export type MergeGuard = {
 	inFlight: boolean;
 };
 
-export type MergeActionState = "hidden" | "disabled" | "enabled";
+type MergeActionState = "hidden" | "disabled" | "enabled";
 
 export function mergeActionState({
 	pr,
@@ -2081,7 +2081,7 @@ export function ageOf(time: string | number | undefined, now: number = Date.now(
 	return `${Math.floor(seconds / 86_400)}d ago`;
 }
 
-export type Summary = {
+type Summary = {
 	lifecycle: string;
 	review: string;
 	checks: CheckCounts;
@@ -2110,7 +2110,7 @@ export type Snapshot = {
 const GITHUB_THROTTLE_MS = 60_000;
 const GITHUB_ACTIVITY_THROTTLE_MS = 10_000;
 
-export const displayError: Record<FetchErrorKind, string> = {
+const displayError: Record<FetchErrorKind, string> = {
 	absent: "PR refresh failed",
 	"cli-missing": "GitHub CLI unavailable",
 	auth: "GitHub authentication required",
@@ -2124,6 +2124,7 @@ export type Monitor = {
 	stop(): void;
 };
 
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: tracked baseline (178 lines); extract helpers when touched
 export function createMonitor({
 	directory,
 	publish,
@@ -2365,7 +2366,7 @@ export function createMonitor({
 	};
 }
 
-export type PlatformDeps = {
+type PlatformDeps = {
 	env?: NodeJS.ProcessEnv;
 	platform?: NodeJS.Platform;
 	execute?: Execute;

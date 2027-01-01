@@ -529,6 +529,8 @@ function FailedNameRow(props) {
     return _el$38;
   })();
 }
+
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: tracked baseline (97 lines); extract helpers when touched
 function CiBlock(props) {
   const state = createMemo(() => ciStateOf(props.counts));
   const [tick, setTick] = createSignal(0);
@@ -1045,6 +1047,7 @@ function PrCard(props) {
 }
 export default Plugin.define({
   id: "pr-sidebar",
+  // biome-ignore lint/complexity/noExcessiveLinesPerFunction: tracked baseline (446 lines); extract helpers when touched
   setup(context) {
     const [state, setState] = createSignal({
       pr: null,

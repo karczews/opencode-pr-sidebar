@@ -471,6 +471,7 @@ function FailedNameRow(props: {
 	);
 }
 
+// biome-ignore lint/complexity/noExcessiveLinesPerFunction: tracked baseline (97 lines); extract helpers when touched
 function CiBlock(props: {
 	counts: CheckCounts;
 	failedChecks: CheckEntry[];
@@ -765,6 +766,7 @@ function PrCard(props: {
 
 export default Plugin.define({
 	id: "pr-sidebar",
+	// biome-ignore lint/complexity/noExcessiveLinesPerFunction: tracked baseline (446 lines); extract helpers when touched
 	setup(context) {
 		const [state, setState] = createSignal<Snapshot>({
 			pr: null,
