@@ -3,8 +3,10 @@
 ## Checks
 
 Run `npm run check` before pushing: Biome check (format, lint, import
-sorting), typecheck, dist verification, import check, tests. Use Conventional Commits for commits
-and PR titles (`type(scope): subject`, lowercase imperative subject).
+sorting), typecheck, dist verification, import check, tests. `model.ts` has
+coverage floors of 95% lines / 90% branches / 95% functions. Use Conventional
+Commits for commits and PR titles (`type(scope): subject`, lowercase
+imperative subject).
 
 ## Releases
 
