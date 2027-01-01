@@ -578,7 +578,7 @@ NpmInstallFailedError:
 
 **This repo is safe today**: its `scripts` are `fmt`, `lint`,
 `check:imports`, `lint:commits`, `check:audit`, `check:audit:all`, `typecheck`,
-`test`, `check`, `compile`, `verify:dist` — no
+`pretest`, `test`, `check`, `compile`, `verify:dist` — no
 trigger names, and no `workspaces`. Do not add a `build`/`prepare` script to
 `package.json` without also committing built output.
 
