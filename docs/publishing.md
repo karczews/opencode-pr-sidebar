@@ -61,11 +61,13 @@ release-PR creation and skips auto-merge with a warning, so releases stay manual
    reports `release_created`, which triggers the `publish-npm` job in
    `.github/workflows/release-please.yml`.
 3. That job checks out the tagged code, installs from `.nvmrc`, verifies npm ≥
-   11.5.1 (the documented minimum), runs `npm ci` and `npm run verify:dist`,
-   then runs `npm publish`. It has only `contents: read` and `id-token: write`
-   permissions — no `NPM_TOKEN` secret, no `--provenance` flag.
+   11.5.1 (the documented minimum), runs `npm ci`, `npm run check` and
+   `npm run check:audit`, then runs `npm publish`. It has only
+   `contents: read` and `id-token: write` permissions — no `NPM_TOKEN` secret,
+   no `--provenance` flag.
 
-`npm run verify:dist` rebuilds `dist/` and fails on drift. The compiled
+`npm run check` includes `npm run verify:dist`, which rebuilds `dist/` and
+fails on drift, plus lint, typecheck, import check, and tests. The compiled
 `dist/tui.js` and `dist/model.js` are committed because OpenCode skips install
 scripts; never add `build`, `prepare`, `prepack`, `install`, `postinstall`, or
 `preinstall` scripts (see [distribution notes](plugin-distribution.md) §3.3).
