@@ -28,7 +28,7 @@ jobs:
             --author "dependabot[bot]" --limit 1000 --json number,mergeStateStatus \
             --jq '.[] | select(.mergeStateStatus == "BEHIND") | .number')"
           for pr in $numbers; do
-            last_nudge="$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate \
+            last_nudge="$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments?since=$main_ts" --paginate \
               --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("@dependabot rebase"))) | .created_at' \
               | sort | tail -n1)"
             if [ -n "$last_nudge" ] && [[ "$last_nudge" > "$main_ts" ]]; then
