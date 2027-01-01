@@ -9,10 +9,10 @@ import { setProp as _$setProp } from "opentui:runtime-module:%40opentui%2Fsolid"
 import { createElement as _$createElement } from "opentui:runtime-module:%40opentui%2Fsolid";
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "opentui:runtime-module:%40opencode%2Fplugin%2Ftui";
+import { CodeRenderable, isRenderable, RGBA, SyntaxStyle, TextAttributes } from "opentui:runtime-module:%40opentui%2Fcore";
 import { useRenderer, useTerminalDimensions } from "opentui:runtime-module:%40opentui%2Fsolid";
-import { CodeRenderable, RGBA, SyntaxStyle, TextAttributes, isRenderable } from "opentui:runtime-module:%40opentui%2Fcore";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "opentui:runtime-module:solid-js";
-import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksSignaturesForRuns, checksStateSignature, ciBarSegments, ciStateOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, FAILED_NAMES_LIMIT, MERGE_TONE, mergeActionState, mergePullRequest, mergeStateSignature, openBrowser, REVIEW_TONE, RERUN_COOLDOWN_MS, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
+import { ageOf, CHECK_STATUS_LABELS, CHECK_STATUSES, checkFailureGloss, checkLinkOf, checkNameOf, checkOutcomeOf, checkStatusOf, checksByStatus, checksSignaturesForRuns, checksStateSignature, ciBarSegments, ciStateOf, clean, commentPreviewMarkdown, copyToClipboard, createMonitor, FAILED_NAMES_LIMIT, MERGE_TONE, mergeActionState, mergePullRequest, mergeStateSignature, openBrowser, RERUN_COOLDOWN_MS, REVIEW_TONE, rerunActionState, rerunFailedRuns, rerunRunIdsOf, summarize, unresolvedCountLabel } from "./model.js";
 const POLL_MS = 5000;
 const CI_TICK_MS = 100;
 const CI_BAR_FALLBACK_WIDTH = 28;

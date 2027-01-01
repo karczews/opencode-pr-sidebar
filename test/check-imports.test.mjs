@@ -72,6 +72,7 @@ const CASES = [
 	],
 	[
 		"template interpolation is scanned as code",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: test fixture intentionally contains literal ${...} for lexer input
 		'const cmd = `run ${require("node:child_process")}`;',
 		["node:child_process"],
 	],
@@ -124,6 +125,7 @@ const CASES = [
 	],
 	[
 		"interpolation regex is not division",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: test fixture intentionally contains literal ${...} for lexer input
 		'const s = tag`${/require("external-adapter")/.test(s)}`;',
 		[],
 	],

@@ -1,15 +1,15 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
-import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import type { ResolvedTheme } from "@opencode/theme/tui";
 import {
 	CodeRenderable,
+	isRenderable,
 	type Renderable,
 	RGBA,
 	SyntaxStyle,
 	TextAttributes,
-	isRenderable,
 } from "@opentui/core";
+import { useRenderer, useTerminalDimensions } from "@opentui/solid";
 import {
 	createEffect,
 	createMemo,
@@ -44,20 +44,20 @@ import {
 	createMonitor,
 	FAILED_NAMES_LIMIT,
 	MERGE_TONE,
-	mergeActionState,
 	type MergeGuard,
+	type Monitor,
+	mergeActionState,
 	mergePullRequest,
 	mergeStateSignature,
-	type Monitor,
 	openBrowser,
 	type PreviewMode,
 	type PullRequest,
-	REVIEW_TONE,
 	RERUN_COOLDOWN_MS,
-	rerunActionState,
-	rerunFailedRuns,
+	REVIEW_TONE,
 	type RerunGuard,
 	type RerunResult,
+	rerunActionState,
+	rerunFailedRuns,
 	rerunRunIdsOf,
 	type Snapshot,
 	summarize,
