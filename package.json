@@ -47,10 +47,8 @@
 		"check:audit": "node scripts/check-audit.mjs",
 		"check:audit:all": "node scripts/check-audit.mjs --include-dev",
 		"typecheck": "tsc --noEmit",
-		"test": "node --test test/model.test.ts test/check-imports.test.mjs",
-		"test:render": "node --conditions=browser --test test/test-render.test.mjs",
-		"check": "npm run lint && npm run check:imports && npm run typecheck && npm run verify:dist && npm test && npm run test:register && npm run test:render",
-		"test:register": "node --conditions=browser --test test/tui-register.test.mjs",
+		"test": "node --conditions=browser --test --test-timeout=120000 \"test/*.test.ts\" \"test/*.test.mjs\"",
+		"check": "npm run lint && npm run check:imports && npm run typecheck && npm run verify:dist && npm test",
 		"compile": "node scripts/compile.mjs",
 		"verify:dist": "npm run compile && git diff --exit-code -- dist"
 	},

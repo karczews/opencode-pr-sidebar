@@ -20,5 +20,6 @@
 		"erasableSyntaxOnly": true,
 		"noUncheckedIndexedAccess": true
 	},
-	"include": ["tui.tsx", "model.ts", "test/model.test.ts"]
+	"include": ["*.ts", "*.tsx", "src/**/*.ts", "src/**/*.tsx", "test/**/*.ts", "test/**/*.tsx"],
+	"exclude": ["dist", "node_modules", ".tmp-render"]
 }
