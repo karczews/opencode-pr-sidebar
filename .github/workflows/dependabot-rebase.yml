@@ -1,0 +1,31 @@
+name: dependabot-rebase
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: dependabot-rebase
+  cancel-in-progress: false
+
+jobs:
+  nudge:
+    name: nudge behind dependabot prs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Comment @dependabot rebase on behind PRs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          numbers="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base main \
+            --author "dependabot[bot]" --json number,mergeStateStatus \
+            --jq '.[] | select(.mergeStateStatus == "BEHIND") | .number')"
+          for pr in $numbers; do
+            gh pr comment "$pr" --repo "$GITHUB_REPOSITORY" --body "@dependabot rebase"
+          done
