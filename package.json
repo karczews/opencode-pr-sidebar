@@ -48,7 +48,7 @@
 		"check:audit:all": "node scripts/check-audit.mjs --include-dev",
 		"typecheck": "tsc --noEmit",
 		"pretest": "npm run compile",
-		"test": "node --conditions=browser --test --test-timeout=120000 \"test/**/*.test.ts\" \"test/**/*.test.mjs\"",
+		"test": "node --conditions=browser --test --test-timeout=120000 --experimental-test-coverage \"--test-coverage-include=**/model.ts\" --test-coverage-lines=85 --test-coverage-branches=85 --test-coverage-functions=85 \"test/**/*.test.ts\" \"test/**/*.test.mjs\"",
 		"check": "npm run lint && npm run typecheck && npm run verify:dist && npm run check:imports && npm run test --ignore-scripts",
 		"compile": "node scripts/compile.mjs",
 		"verify:dist": "npm run compile && git diff --exit-code HEAD -- dist && git diff --cached --exit-code HEAD -- dist && test -z \"$(git ls-files --others --exclude-standard -- dist)\""
