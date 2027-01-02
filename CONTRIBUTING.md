@@ -24,7 +24,7 @@ git fetch origin
 git merge origin/main
 # Resolve conflicts in model.ts / tui.tsx (and scripts/compile.mjs if needed) only.
 npm run compile
-git add model.ts tui.tsx dist
+git add model.ts tui.tsx scripts/compile.mjs dist
 git commit --no-edit
 git push
 ```
