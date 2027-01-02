@@ -4,7 +4,7 @@
 
 Run `npm run check` before pushing: Biome check (format, lint, import
 sorting), typecheck, dist verification, import check, tests. `model.ts` has
-coverage floors of 95% lines / 90% branches / 95% functions. Use Conventional
+coverage floors of 85% lines / 85% branches / 85% functions. Use Conventional
 Commits for commits and PR titles (`type(scope): subject`, lowercase
 imperative subject).
 
