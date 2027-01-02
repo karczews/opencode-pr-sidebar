@@ -16,22 +16,28 @@ when there are no conflicts; CI's `verify:dist` step confirms the rebuilt
 `dist/` matches the committed files.
 
 When conflicts block the button, never hand-edit conflict markers in `dist/`
-— those files are generated from source. Resolve conflicts in `model.ts`,
-`tui.tsx` (and `scripts/compile.mjs` if needed), then rebuild:
+— those files are generated from source. Identify the remote for the base
+repository (`origin` for a direct clone, often `upstream` in a fork clone),
+resolve every conflicted non-generated source file reported by `git status`,
+and stage those resolved source files (never stage conflicted `dist/` yet).
+Then rebuild:
 
 ```bash
-git fetch origin
-git merge origin/main
-# Resolve conflicts in model.ts / tui.tsx (and scripts/compile.mjs if needed) only.
-npm run compile
-git add model.ts tui.tsx scripts/compile.mjs dist
-git commit --no-edit
-git push
+base=origin # use upstream in a fork clone
+git fetch "$base"
+git merge "$base/main"
+# Resolve every conflicted non-generated file reported by git status, then stage them.
+git add model.ts tui.tsx scripts/compile.mjs # add any other resolved source files
+npm ci && npm run compile &&
+  git add dist &&
+  git commit --no-edit &&
+  git push
 ```
 
-`npm run compile` regenerates `dist/tui.js` and `dist/model.js` from resolved
-source, overwriting `dist` conflict markers; `git commit --no-edit` finishes
-the merge without opening an editor.
+`npm ci && npm run compile` regenerates `dist/tui.js` and `dist/model.js` from
+resolved source, overwriting `dist` conflict markers; chaining with `&&`
+stages, commits, and pushes only after a successful build. `git commit
+--no-edit` finishes the merge without opening an editor.
 
 ## Releases
 
